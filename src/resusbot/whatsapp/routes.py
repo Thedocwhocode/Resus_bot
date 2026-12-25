@@ -12,7 +12,6 @@ Rate-limited at the same tier as the Telegram webhook (IP level).
 
 from __future__ import annotations
 
-import asyncio
 import secrets
 from typing import Any
 
@@ -45,14 +44,16 @@ async def whatsapp_webhook(
     if settings.wa_webhook_secret:
         provided = request.headers.get("x-wa-webhook-secret", "")
         if not secrets.compare_digest(provided, settings.wa_webhook_secret):
-            log.warning("wa_webhook_invalid_secret", ip=request.client.host if request.client else "?")
+            log.warning(
+                "wa_webhook_invalid_secret", ip=request.client.host if request.client else "?"
+            )
             raise HTTPException(status_code=403, detail="Invalid secret")
 
     # ── Parse payload ─────────────────────────────────────────────────────────
     try:
         payload: dict[str, Any] = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid JSON")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON") from exc
 
     msg = parse_openwa_payload(payload)
     if msg is None:

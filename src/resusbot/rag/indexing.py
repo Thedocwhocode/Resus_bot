@@ -18,7 +18,9 @@ _COLLECTION_NAME = "emergency_medicine"
 try:
     import chromadb
     from llama_index.core import StorageContext, VectorStoreIndex
-    from llama_index.core.schema import Document
+    from llama_index.core.schema import (
+        Document,  # noqa: TC002 - o import testa se a dependência existe
+    )
     from llama_index.embeddings.huggingface import HuggingFaceEmbedding
     from llama_index.vector_stores.chroma import ChromaVectorStore
 
@@ -55,10 +57,10 @@ class MedicalIndexer:
         _require_deps()
         self.persist_dir = persist_dir
         self.collection_name = collection_name
-        self._embed_model: "HuggingFaceEmbedding | None" = None
-        self._chroma_client: "chromadb.PersistentClient | None" = None
+        self._embed_model: HuggingFaceEmbedding | None = None
+        self._chroma_client: chromadb.PersistentClient | None = None
 
-    def _get_embed_model(self) -> "HuggingFaceEmbedding":
+    def _get_embed_model(self) -> HuggingFaceEmbedding:
         if self._embed_model is None:
             log.info("loading_pubmedbert_embeddings", model=PUBMED_BERT_MODEL)
             self._embed_model = HuggingFaceEmbedding(
@@ -67,19 +69,19 @@ class MedicalIndexer:
             )
         return self._embed_model
 
-    def _get_chroma_client(self) -> "chromadb.PersistentClient":
+    def _get_chroma_client(self) -> chromadb.PersistentClient:
         if self._chroma_client is None:
             self._chroma_client = chromadb.PersistentClient(path=self.persist_dir)
         return self._chroma_client
 
-    def _make_vector_store(self) -> "ChromaVectorStore":
+    def _make_vector_store(self) -> ChromaVectorStore:
         collection = self._get_chroma_client().get_or_create_collection(
             name=self.collection_name,
             metadata={"hnsw:space": "cosine"},
         )
         return ChromaVectorStore(chroma_collection=collection)
 
-    def build_index(self, documents: list["Document"]) -> "VectorStoreIndex":
+    def build_index(self, documents: list[Document]) -> VectorStoreIndex:
         """Embed and store documents. Overwrites existing data in the collection."""
         vector_store = self._make_vector_store()
         storage_context = StorageContext.from_defaults(vector_store=vector_store)
@@ -93,7 +95,7 @@ class MedicalIndexer:
         log.info("index_built", persist_dir=self.persist_dir)
         return index
 
-    def load_index(self) -> "VectorStoreIndex":
+    def load_index(self) -> VectorStoreIndex:
         """Load an existing persisted index without re-embedding."""
         vector_store = self._make_vector_store()
         log.info("loading_index", persist_dir=self.persist_dir, collection=self.collection_name)
