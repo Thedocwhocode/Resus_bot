@@ -14,9 +14,7 @@ from __future__ import annotations
 
 from resusbot.study.models import PedagogicalResponse, StudyMode
 
-_DISCLAIMER = (
-    "\n\n_ℹ️ Conteúdo educacional. Não substitui julgamento clínico._"
-)
+_DISCLAIMER = "\n\n_ℹ️ Conteúdo educacional. Não substitui julgamento clínico._"
 
 _MODE_EMOJI: dict[StudyMode, str] = {
     StudyMode.STUDY_20_80: "🎯",
@@ -75,10 +73,7 @@ def format_pedagogical_response(resp: PedagogicalResponse) -> list[str]:
     label = _MODE_LABEL.get(resp.mode_used, resp.mode_used.value)
 
     # ── Message 1: Hook + 20/80 + Feynman ────────────────────────────────────
-    m1 = (
-        f"{emoji} {_bold(resp.topic)} | {label}\n"
-        f"{_italic(resp.why_it_matters)}\n\n"
-    )
+    m1 = f"{emoji} {_bold(resp.topic)} | {label}\n{_italic(resp.why_it_matters)}\n\n"
     m1 += _section("Foco 20/80 — o que mais importa", _bullets(resp.study_focus_20_80, "⚡"), "🎯")
     m1 += "\n" + _section("Explicação Feynman", resp.feynman_explanation, "🧠")
     m1 += _DISCLAIMER
@@ -104,11 +99,16 @@ def format_pedagogical_response(resp: PedagogicalResponse) -> list[str]:
         qs = "\n".join(f"{i}. {q}" for i, q in enumerate(resp.socratic_questions, 1))
         m3 += _section("Perguntas Socráticas", qs, "❓")
     if resp.high_yield_takeaways:
-        m3 += "\n" + _section("High-Yield — não esqueça", _bullets(resp.high_yield_takeaways, "⭐"), "📌")
+        m3 += "\n" + _section(
+            "High-Yield — não esqueça", _bullets(resp.high_yield_takeaways, "⭐"), "📌"
+        )
     if resp.citations:
         lines = []
         for i, c in enumerate(resp.citations[:5], 1):
-            line = f"[{i}] {c.source} | {c.section} | p.{c.page}"
+            place = " | ".join(filter(None, [c.source, c.section, c.page and f"p.{c.page}"]))
+            line = f"[{i}] {place}"
+            if c.url:
+                line += f"\n    🔗 {c.url}"
             if c.snippet:
                 lines.append(f"{line}\n    {_italic(c.snippet[:100])}")
             else:
@@ -125,7 +125,9 @@ def format_pedagogical_response(resp: PedagogicalResponse) -> list[str]:
     if has_extra:
         m4 = f"{emoji} {_bold(resp.topic)} — Atualizações\n\n"
         if resp.external_update_notes:
-            m4 += _section("Atualizações Externas", _bullets(resp.external_update_notes, "🔗"), "🌐")
+            m4 += _section(
+                "Atualizações Externas", _bullets(resp.external_update_notes, "🔗"), "🌐"
+            )
         if resp.uncertainties:
             m4 += "\n" + _section("Incertezas / Controvérsias", resp.uncertainties, "🔬")
         m4 += _DISCLAIMER

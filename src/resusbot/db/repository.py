@@ -133,8 +133,15 @@ async def log_search(
 # ── CacheEntry ────────────────────────────────────────────────────────────────
 
 
-async def get_cache_entry(session: AsyncSession, query_hash: str) -> CacheEntry | None:
-    result = await session.execute(select(CacheEntry).where(CacheEntry.query_hash == query_hash))
+async def get_cache_entry(
+    session: AsyncSession, query_hash: str, max_age_seconds: int | None = None
+) -> CacheEntry | None:
+    stmt = select(CacheEntry).where(CacheEntry.query_hash == query_hash)
+    if max_age_seconds is not None:
+        # O SQLite guarda data sem fuso, em UTC
+        oldest = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=max_age_seconds)
+        stmt = stmt.where(CacheEntry.created_at >= oldest)
+    result = await session.execute(stmt)
     return result.scalar_one_or_none()
 
 
@@ -146,8 +153,11 @@ async def upsert_cache_entry(
 ) -> None:
     existing = await get_cache_entry(session, query_hash)
     if existing:
+        now = datetime.now(UTC)
         existing.hits += 1
-        existing.last_used_at = datetime.now(UTC)
+        existing.last_used_at = now
+        existing.created_at = now  # a resposta é nova: a validade recomeça
+        existing.response_json = response_json
     else:
         session.add(
             CacheEntry(

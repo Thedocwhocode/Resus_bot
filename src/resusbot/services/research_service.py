@@ -1,9 +1,7 @@
 """
-Orquestra: verificação de cache → workflow AGNO → persistência no DB.
+Orquestra: verificação de cache → pesquisa no Med-Search → persistência no DB.
 """
 
-import asyncio
-import re
 import time
 from typing import Any
 
@@ -16,32 +14,12 @@ from resusbot.cache.query_cache import (
     set_cached_response,
 )
 from resusbot.config import settings
-
-_DOI_PATTERN = re.compile(r"^10\.\d{4,}/\S+$")
-
-
-def _is_doi_query(query: str) -> bool:
-    """True se a query inteira é um DOI (ex: '10.1056/NEJMoa2001282')."""
-    return bool(_DOI_PATTERN.match(query.strip()))
-
+from resusbot.tools.med_search import MedSearchResult
 
 log: structlog.stdlib.BoundLogger = structlog.get_logger(__name__)
 
 
 class ResearchService:
-    def __init__(self) -> None:
-        self._workflow = None
-
-    def _get_workflow(self) -> Any:
-        if self._workflow is None:
-            from resusbot.workflows.research_workflow import ResearchWorkflow
-
-            self._workflow = ResearchWorkflow(
-                name="resusbot-workflow",
-                debug_mode=not settings.is_production,
-            )
-        return self._workflow
-
     async def handle(
         self, query: str, telegram_id: int, username: str | None = None
     ) -> dict[str, Any]:
@@ -52,7 +30,7 @@ class ResearchService:
         0. Gate de créditos — bloqueia se sem saldo
         1. Normaliza query e verifica cache (Redis → SQLite fallback)
         2. Cache hit: retorna resposta salva; consome crédito se billable
-        3. Cache miss: executa workflow AGNO, persiste artigos, grava cache, consome crédito se billable
+        3. Cache miss: pesquisa no Med-Search, persiste artigos, grava cache, consome crédito se billable
         """
         from resusbot.db.session import get_session_context
         from resusbot.services import credits_service
@@ -101,18 +79,16 @@ class ResearchService:
             await self._maybe_warn_low_credits(telegram_id, user_id)
             return payload
 
-        # Cache miss — atalho para DOI direto (pula Planner + Search + DOIResolver)
-        if _is_doi_query(query):
-            response_text = await self._run_doi_shortcut(query)
-        else:
-            response_text = await self._run_workflow(query)
+        # Import tardio: carregar o Agno leva segundos e não é necessário para cache hits
+        from resusbot.workflows.research_workflow import run_research
+
+        result = await run_research(query)
         latency = int((time.monotonic() - start) * 1000)
 
-        # Extrai metadados básicos do texto de resposta para persistência
-        article_ids, has_pdf = await self._persist_article_from_response(response_text)
+        article_ids, has_pdf = await self._persist_articles(result.articles)
 
         payload = {
-            "response": response_text,
+            "response": result.text,
             "cache_hit": False,
             "latency_ms": latency,
             "articles_count": len(article_ids),
@@ -120,7 +96,9 @@ class ResearchService:
             "has_pdf": has_pdf,
         }
 
-        await set_cached_response(query, payload)
+        # Falha não vai para o cache: senão uma queda de um minuto valeria por dias.
+        if not result.failed:
+            await set_cached_response(query, payload, partial=result.partial)
         search_log_id = await self._log_search(
             user_id=user_id,
             query_raw=query,
@@ -185,89 +163,47 @@ class ResearchService:
         except Exception as e:
             log.warning("consume_error", user_id=user_id, error=str(e))
 
-    async def _run_doi_shortcut(self, doi: str) -> str:
+    async def _persist_articles(self, articles: list[MedSearchResult]) -> tuple[list[int], bool]:
         """
-        Atalho para queries que já são um DOI puro.
-        Pula Planner + Search + DOIResolver — vai direto a PDFLink + Formatter.
-        Economiza ~3 chamadas LLM (~60 % do custo Groq nesse caso).
+        Persiste as fontes que têm DOI (chave do catálogo).
+        Retorna (article_ids, has_pdf), com has_pdf verdadeiro só se um artigo salvo tem PDF aberto.
         """
-        loop = asyncio.get_running_loop()
-        workflow = self._get_workflow()
+        from resusbot.db.session import get_session_context
+        from resusbot.services.category_classifier import classify_article
+        from resusbot.services.dedup_service import upsert_article_safe
 
-        def _run_sync() -> str:
-            last = "Não foi possível processar sua solicitação."
-            doi_context = f"DOI confirmado pelo usuário: {doi}\nURL: https://doi.org/{doi}"
-            pdf_result = workflow.pdf_finder.run(f"Metadados do artigo:\n{doi_context}")
-            final_context = (
-                f"Pergunta do usuário: {doi}\n\n"
-                f"Metadados encontrados:\n{doi_context}\n\n"
-                f"Link de PDF:\n{pdf_result.content or ''}"
-            )
-            final = workflow.formatter.run(final_context)
-            if final.content:
-                last = final.content
-            return last
-
-        return await loop.run_in_executor(None, _run_sync)
-
-    async def _run_workflow(self, query: str) -> str:
-        """Executa o workflow AGNO em thread separada (é código síncrono)."""
-        loop = asyncio.get_running_loop()
-        workflow = self._get_workflow()
-
-        def _run_sync() -> str:
-            last = "Não foi possível processar sua solicitação."
-            for resp in workflow.run(query):
-                if resp.content:
-                    last = resp.content
-            return last
-
-        return await loop.run_in_executor(None, _run_sync)
-
-    async def _persist_article_from_response(self, response_text: str) -> tuple[list[int], bool]:
-        """
-        Extrai DOI da resposta e persiste artigo no banco.
-        Retorna (article_ids, has_pdf_link).
-        """
-        import re
-
-        doi_match = re.search(r"10\.\d{4,}/\S+", response_text)
-        if not doi_match:
-            return [], False
-
-        doi = doi_match.group(0).rstrip(".,;)")
-        # Detecta link de PDF na resposta
-        has_pdf = bool(
-            re.search(
-                r"(\.pdf|europepmc|pubmed|/pmc/|✅ PDF|open access)", response_text, re.IGNORECASE
-            )
-        )
-        # Tenta extrair URL do PDF
-        pdf_url_match = re.search(r"https?://\S+\.pdf\b", response_text)
-        pdf_url = pdf_url_match.group(0) if pdf_url_match else None
-
-        try:
-            from resusbot.db.session import get_session_context
-            from resusbot.services.category_classifier import classify_article
-            from resusbot.services.dedup_service import upsert_article_safe
-
-            # Tenta extrair título básico da resposta
-            title_match = re.search(r"📄\s*(.+?)(?:\n|👥)", response_text)
-            title = title_match.group(1).strip() if title_match else None
-
-            article_data: dict[str, Any] = {"doi": doi, "title": title}
-            if pdf_url:
-                article_data["pdf_url"] = pdf_url
-                article_data["oa_status"] = "open"
-            article_data["category_id"] = classify_article(article_data)
-
-            async with get_session_context() as session:
-                article_id = await upsert_article_safe(session, article_data)
-
-            return ([article_id] if article_id else []), has_pdf
-        except Exception as e:
-            log.warning("persist_article_error", error=str(e))
-            return [], has_pdf
+        article_ids: list[int] = []
+        has_pdf = False
+        for article in articles:
+            if not article.doi:
+                continue
+            data: dict[str, Any] = {
+                "doi": article.doi,
+                "title": article.title,
+                "authors_json": [article.authors] if article.authors else None,
+                "journal": article.journal,
+                "year": article.year,
+                "citations": article.citation_count,
+                "metadata_json": {
+                    "pmid": article.pmid,
+                    "evidence_tier": article.evidence_tier,
+                    "study_type": article.study_type,
+                },
+            }
+            if article.oa_pdf_url:
+                data["pdf_url"] = article.oa_pdf_url
+                data["oa_status"] = "open"
+            data["category_id"] = classify_article(data)
+            try:
+                async with get_session_context() as session:
+                    article_id = await upsert_article_safe(session, data)
+            except Exception as e:
+                log.warning("persist_article_error", error=str(e))
+                continue
+            if article_id and article_id not in article_ids:
+                article_ids.append(article_id)
+                has_pdf = has_pdf or bool(article.oa_pdf_url)
+        return article_ids, has_pdf
 
     async def _upsert_user(self, telegram_id: int, username: str | None) -> int:
         try:

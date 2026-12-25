@@ -86,12 +86,19 @@ Checklist de implementação por fases.
 - [x] **9.6** APScheduler (reset mensal, expiração de créditos, expiração de assinaturas)
 - [x] **9.7** Testes `test_credits.py`, `test_payments.py` + README billing
 
+## Fase 11 — Med-Search como motor de busca ✅
+- [x] `tools/med_search.py` substitui o OrioSearch; `tools/doi_lookup.py` resolve DOI sem LLM
+- [x] Pesquisa e estudo migrados para o Agno 2 (os workflows do Agno 1 nem importavam)
+- [x] `/study` funciona sem corpus local; os PDFs próprios viraram complemento
+- [x] Cache com versão, validade no SQLite e prazo curto para resposta parcial
+- [x] Testes de ponta a ponta com só a rede simulada
+
 ## Pendente / Melhorias futuras
+- [ ] Testar o RAG de PDFs próprios (`[rag]`) com o Agno 2 e um corpus real
 - [ ] Migrar para Alembic migrations (atualmente usa create_all)
-- [ ] Adicionar testes de integração para o workflow AGNO (com mocks LLM)
 - [ ] Botão "Mais como este" no Telegram (artigos relacionados por categoria)
 - [ ] Export do dataset de artigos em CSV/JSONL para treinamento ML
-- [ ] Alertas de degradação de serviço (Redis down, OrioSearch offline)
+- [ ] Alertas de degradação de serviço (Redis ou Med-Search fora do ar; o `/health` já informa)
 - [ ] Suporte a múltiplos idiomas na resposta do bot
 - [ ] Migrar SQLite → PostgreSQL quando search_logs > 1M
 - [ ] Stripe como segundo provider (manter ABC PaymentProvider)

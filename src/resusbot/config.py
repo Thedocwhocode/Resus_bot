@@ -12,19 +12,23 @@ class Settings(BaseSettings):
 
     # LLM
     groq_api_key: str = ""
+    groq_model_id: str = "openai/gpt-oss-120b"
     deepseek_api_key: str = ""
+    deepseek_model_id: str = "deepseek-flash"
 
-    # RAG / Study Pipeline
-    rag_corpus_dir: str = ""        # path to PDF corpus (e.g. /data/corpus)
-    rag_persist_dir: str = ""       # path for ChromaDB embeddings (e.g. /data/rag)
+    # RAG / Study Pipeline (opcional: complementa o Med-Search com PDFs próprios)
+    rag_corpus_dir: str = ""  # path to PDF corpus (e.g. /data/corpus)
+    rag_persist_dir: str = ""  # path for ChromaDB embeddings (e.g. /data/rag)
 
     # WhatsApp / open-wa sidecar
     openwa_base_url: str = "http://openwa:3000"
-    openwa_api_key: str = ""        # optional — set WA_API_KEY in open-wa config
+    openwa_api_key: str = ""  # optional — set WA_API_KEY in open-wa config
     wa_webhook_secret: str = "changeme-wa"  # shared secret for webhook validation
 
-    # OrioSearch
-    orio_base_url: str = "http://oriosearch:8080"
+    # Med-Search Gateway (motor de busca)
+    med_search_base_url: str = "http://med-search:8000"
+    med_search_api_key: str = ""
+    med_search_max_results: int = 5
 
     # APIs externas gratuitas
     openalex_email: str = "bot@example.com"
@@ -36,6 +40,7 @@ class Settings(BaseSettings):
     # Redis
     redis_url: str = "redis://localhost:6379/0"
     cache_ttl_seconds: int = 604800  # 7 dias
+    cache_partial_ttl_seconds: int = 1800  # busca com fonte fora do ar: tenta de novo em 30 min
 
     # Dashboard
     dashboard_user: str = "admin"

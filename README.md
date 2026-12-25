@@ -2,7 +2,7 @@
 
 Bot Telegram para pesquisa de artigos científicos médicos com foco em ressuscitação e emergências.
 
-Integra **AGNO** (workflow de 5 agentes LLM), **Crossref**, **OpenAlex**, **Unpaywall** e **OrioSearch** para encontrar artigos, validar DOIs e localizar PDFs gratuitamente — tudo com cache inteligente e painel de métricas.
+O motor de busca é o **[Med-Search Gateway](https://github.com/Thedocwhocode/med-search-gateway)**: procura em literatura, diretrizes, documentos do Ministério da Saúde e blogs de emergência, lê o que achou e devolve trechos com nível de evidência. O bot interpreta a pergunta, apresenta as fontes e cuida de cache, créditos e métricas.
 
 ## Stack
 
@@ -11,20 +11,22 @@ Integra **AGNO** (workflow de 5 agentes LLM), **Crossref**, **OpenAlex**, **Unpa
 | Runtime | Python 3.12 |
 | Web | FastAPI + uvicorn |
 | Bot | python-telegram-bot v21 |
-| Agents | AGNO + Groq (Llama 3.3 70B) |
+| LLM | AGNO 2 + Groq (`gpt-oss-120b`, interpreta a pergunta) + DeepSeek (`deepseek-flash`, aulas) |
 | DB | SQLite + SQLAlchemy 2.0 async + Alembic |
 | Cache | Redis 7 (sliding window + TTL) |
 | Dashboard | FastAPI + Jinja2 + HTMX + Chart.js |
 | Auth | HTTPBasic + bcrypt |
-| Busca | OrioSearch (self-hosted, SearXNG) |
+| Busca | Med-Search Gateway (self-hosted); Crossref + OpenAlex + Unpaywall para DOI exato |
 | Deploy | Docker + Dokploy + Traefik v3 |
 | CI/CD | GitHub Actions |
 
 ## Funcionalidades
 
 - 🔍 **Pesquisa via Telegram** — `/search <query>` ou texto livre
-- 📄 **Metadados científicos** — título, autores, DOI, journal, ano, citações
-- 📥 **Links PDF gratuitos** — via Unpaywall (acesso aberto legal)
+- 🏅 **Nível de evidência** — cada fonte diz se é oficial, diretriz, literatura ou FOAMed, com alerta de retratação
+- 📄 **Metadados científicos** — título, autores, DOI, journal, ano, citações e o trecho que responde
+- 📥 **Links PDF gratuitos** — acesso aberto legal
+- 📚 **Aulas com fonte** — `/study`, `/deep` e `/case`; sem fonte recuperada, não há aula
 - ⚡ **Cache inteligente** — resposta em <200ms para queries repetidas (Redis + SQLite fallback)
 - 📊 **Dashboard de métricas** — taxa de uso, top usuários, top 10 assuntos, artigos mais pesquisados
 - 🗄️ **Dataset para ML** — artigos catalogados por categoria (ressuscitação, sepse, cardiologia, etc.)
@@ -48,6 +50,8 @@ cp .env.example .env
 Edite `.env` com seus tokens:
 - `TELEGRAM_BOT_TOKEN` — obtenha no [@BotFather](https://t.me/BotFather)
 - `GROQ_API_KEY` — [console.groq.com](https://console.groq.com)
+- `DEEPSEEK_API_KEY` — só para `/study`, `/deep` e `/case`
+- `MED_SEARCH_API_KEY` — invente uma com `openssl rand -hex 32`
 - `OPENALEX_EMAIL` e `UNPAYWALL_EMAIL` — qualquer email válido
 
 ### 2. Instale dependências
@@ -56,11 +60,14 @@ Edite `.env` com seus tokens:
 uv sync --extra dev
 ```
 
-### 3. Suba Redis + OrioSearch
+### 3. Suba Redis + Med-Search
 
 ```bash
-docker compose -f docker-compose.dev.yml up -d redis oriosearch searxng
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d redis med-search
 ```
+
+Com o bot fora do Docker, use no `.env`: `MED_SEARCH_BASE_URL=http://localhost:8001` e
+`REDIS_URL=redis://localhost:6379/0`.
 
 ### 4. Inicie o bot (modo polling)
 
@@ -119,6 +126,26 @@ docker compose exec bot bash /app/scripts/backup_sqlite.sh
 # 0 2 * * * docker compose -f /caminho/docker-compose.yml exec -T bot bash /app/scripts/backup_sqlite.sh
 ```
 
+## Motor de busca (Med-Search Gateway)
+
+```
+pergunta → LLM acrescenta consultas em inglês médico → Med-Search → resposta montada por código
+```
+
+O LLM só **acrescenta** formulações: a pergunta original vai sempre junto e, se o LLM falhar, vai sozinha. Título, DOI,
+link e trecho saem direto dos campos do gateway, sem passar por LLM. Consulta que é um DOI vai direto a Crossref,
+OpenAlex e Unpaywall, porque o gateway busca por assunto, não por identificador.
+
+| Situação | O que fazer |
+|---|---|
+| Gateway junto com o bot | `COMPOSE_PROFILES=med-search` (padrão). Reserve 4 GB de memória |
+| Gateway em outro lugar | `COMPOSE_PROFILES=` vazio e `MED_SEARCH_BASE_URL` apontando para ele |
+| Imagem privada no GHCR | `docker login ghcr.io` antes de subir |
+| Índice local (StatPearls, bulas, Ministério da Saúde) | `docker compose exec med-search python scripts/indexar.py`, uma vez, com 5 GB livres. **Confira a licença antes de cobrar:** o StatPearls é CC BY-NC-ND (uso não comercial) e parte dos protocolos hospitalares também restringe uso com fins lucrativos; `--sem-statpearls` tira só o primeiro |
+
+`GET /health` traz `med_search: true/false`. Resposta com fonte fora do ar vale 30 minutos no cache; queda do gateway não é
+guardada nem cobrada.
+
 ## Estrutura do projeto
 
 ```
@@ -126,8 +153,10 @@ src/resusbot/
 ├── main.py              # FastAPI + lifespan
 ├── config.py            # Configurações (pydantic-settings)
 ├── telegram/            # Bot, handlers, middleware, formatters
-├── workflows/           # Workflow AGNO (5 agentes)
-├── tools/               # OrioSearch, Crossref, OpenAlex, Unpaywall
+├── llm.py               # Modelos (Groq, DeepSeek) e chamada estruturada
+├── workflows/           # Pesquisa: interpretar → buscar → apresentar
+├── study/               # Aulas: /study, /deep, /case
+├── tools/               # Med-Search (busca) e DOI (Crossref, OpenAlex, Unpaywall)
 ├── db/                  # Models, session, repository (SQLAlchemy)
 ├── cache/               # Redis + fallback SQLite
 ├── services/            # research_service, dedup, category_classifier

@@ -124,6 +124,7 @@ def create_app() -> FastAPI:
     async def health() -> dict:
         from resusbot.cache.redis_client import ping_redis
         from resusbot.db.session import engine
+        from resusbot.tools.med_search import ping as ping_med_search
 
         try:
             async with engine.connect() as conn:
@@ -132,8 +133,9 @@ def create_app() -> FastAPI:
         except Exception:
             db_ok = False
         redis_ok = await ping_redis()
-        status = "ok" if (db_ok and redis_ok) else "degraded"
-        return {"status": status, "db": db_ok, "redis": redis_ok}
+        search_ok = await ping_med_search()
+        status = "ok" if (db_ok and redis_ok and search_ok) else "degraded"
+        return {"status": status, "db": db_ok, "redis": redis_ok, "med_search": search_ok}
 
     @app.get("/ready")
     async def ready() -> dict:

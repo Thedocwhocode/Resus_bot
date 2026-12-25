@@ -8,6 +8,7 @@ volumes:
   resusbot_data:
   redis_data:
   openwa_session:
+  med_search_data:
 
 services:
 
@@ -29,6 +30,7 @@ services:
   # ── SearXNG ─────────────────────────────────────────────────────────────────
   searxng:
     image: searxng/searxng:latest
+    profiles: ["med-search"]
     restart: unless-stopped
     volumes:
       - ./searxng:/etc/searxng:rw
@@ -37,13 +39,24 @@ services:
     environment:
       - SEARXNG_BASE_URL=http://searxng:8080/
 
-  # ── OrioSearch ──────────────────────────────────────────────────────────────
-  oriosearch:
-    image: oriosearch/oriosearch:1
+  # ── Med-Search Gateway (motor de busca) ─────────────────────────────────────
+  # Sobe só com COMPOSE_PROFILES=med-search (padrão do .env.example). Se o gateway já roda em outro
+  # lugar, deixe o perfil vazio e aponte MED_SEARCH_BASE_URL para ele.
+  # Índice local (StatPearls, bulas, Ministério da Saúde), uma vez, com 5 GB de disco livres:
+  #   docker compose exec med-search python scripts/indexar.py
+  med-search:
+    image: ghcr.io/thedocwhocode/med-search-gateway:latest
+    profiles: ["med-search"]
     restart: unless-stopped
     environment:
       - SEARXNG_URL=http://searxng:8080
-      - REDIS_URL=redis://redis:6379
+      - REDIS_URL=redis://redis:6379/1  # banco separado do cache do bot
+      - MED_SEARCH_API_KEY=${MED_SEARCH_API_KEY:-}
+      - OPENALEX_API_KEY=${OPENALEX_API_KEY:-}
+      - NCBI_API_KEY=${NCBI_API_KEY:-}
+      - UNPAYWALL_EMAIL=${UNPAYWALL_EMAIL:-}
+    volumes:
+      - med_search_data:/app/data
     depends_on:
       redis:
         condition: service_healthy
@@ -51,6 +64,16 @@ services:
         condition: service_started
     networks:
       - internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 4G
 
   # ── open-wa (WhatsApp sidecar) ───────────────────────────────────────────────
   # First run: docker compose logs openwa --follow  →  scan the QR code with your phone
@@ -91,8 +114,9 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-      oriosearch:
+      med-search:
         condition: service_started
+        required: false  # ausente quando o gateway roda em outro lugar
       openwa:
         condition: service_started
     networks:

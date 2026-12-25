@@ -16,10 +16,11 @@ import time
 import structlog
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction, ParseMode
-from telegram.ext import ContextTypes
+from telegram.ext import ContextTypes  # noqa: TC002
 
-from resusbot.security.sanitize import clean
+from resusbot.security.sanitize import clean, escape_markdown_v2
 from resusbot.study.models import PedagogicalResponse, StudyMode
+from resusbot.telegram.formatters import format_error
 from resusbot.telegram.study_formatters import format_pedagogical_response
 
 log: structlog.stdlib.BoundLogger = structlog.get_logger(__name__)
@@ -38,6 +39,7 @@ def get_study_service():  # type: ignore[return]
 
 # ── Command handlers ──────────────────────────────────────────────────────────
 
+
 async def study_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/study <topic> — 20/80 focused review."""
     await _dispatch(update, context, mode=StudyMode.STUDY_20_80)
@@ -54,6 +56,7 @@ async def case_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 # ── Core dispatcher ───────────────────────────────────────────────────────────
+
 
 async def _dispatch(
     update: Update,
@@ -78,11 +81,12 @@ async def _dispatch(
         )
         return
 
-    await _process_study_query(update, raw_query, mode)
+    await _process_study_query(update, context, raw_query, mode)
 
 
 async def _process_study_query(
     update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
     raw_query: str,
     mode: StudyMode,
 ) -> None:
@@ -108,7 +112,7 @@ async def _process_study_query(
 
     await update.message.chat.send_action(ChatAction.TYPING)
     typing_msg = await update.message.reply_text(
-        f"📚 {mode_label} — *{query[:40]}*\\.\\.\\. Aguarde\\.",
+        f"📚 {mode_label} — *{escape_markdown_v2(query[:40])}*\\.\\.\\. Aguarde\\.",
         parse_mode=ParseMode.MARKDOWN_V2,
     )
 
@@ -124,7 +128,7 @@ async def _process_study_query(
 
         if result.get("error"):
             await typing_msg.edit_text(
-                f"⚠️ {result['response']}",
+                format_error(result["response"]),
                 parse_mode=ParseMode.MARKDOWN_V2,
             )
             return
@@ -163,9 +167,11 @@ def _build_keyboard(pages: list[str], current: int) -> InlineKeyboardMarkup | No
         )
     buttons = []
     if current > 0:
-        buttons.append(InlineKeyboardButton("◀ Anterior", callback_data=f"study_page:{current-1}"))
+        buttons.append(
+            InlineKeyboardButton("◀ Anterior", callback_data=f"study_page:{current - 1}")
+        )
     if current < len(pages) - 1:
-        buttons.append(InlineKeyboardButton("Próximo ▶", callback_data=f"study_page:{current+1}"))
+        buttons.append(InlineKeyboardButton("Próximo ▶", callback_data=f"study_page:{current + 1}"))
     return InlineKeyboardMarkup([buttons])
 
 

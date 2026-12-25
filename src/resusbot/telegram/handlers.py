@@ -37,7 +37,7 @@ async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "• Envie uma mensagem de texto diretamente\n\n"
         "💡 *Exemplos:*\n"
         "`/search ROX index sepse`\n"
-        "`/search 10.1164/rccm.201803-0561OC`\n"
+        "`/search 10.1164/rccm.201803-0589OC`\n"
         "`ROSC after cardiac arrest guidelines 2021`\n\n"
         "_ℹ️ Conteúdo informativo\\. Não substitui julgamento clínico\\._",
         parse_mode=ParseMode.MARKDOWN_V2,
