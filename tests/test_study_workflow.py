@@ -393,6 +393,35 @@ class TestStudyPipeline:
         body = json.loads(http.requests[0].content)
         assert [body["query"], *body["queries"]] == ["choque cardiogênico"]
 
+    @pytest.mark.parametrize("plan", ["{}", '{"topic": " ", "queries": [""]}', "não entendi"])
+    async def test_case_without_identified_topic_is_refused(self, http, llm_http, plan) -> None:
+        llm_http.answers = [plan]
+        result = await self._handle(mode="clinical_case")
+        assert result["error"] == "unidentified_case"
+        assert "/study" in result["response"]
+        assert http.requests == []  # nada do paciente saiu para a busca
+        assert len(llm_http.prompts) == 1  # a síntese nem foi chamada
+
+    async def test_vignette_stays_out_of_corpus_search(
+        self, http, llm_http, sample_pedagogical_response, sample_retrieval_result
+    ) -> None:
+        from resusbot.study.workflow import run_study
+
+        http.routes["/search"] = httpx.Response(200, json={"results": [SOURCE]})
+        llm_http.answers = ['{"queries": ["septic shock"]}', _lesson(sample_pedagogical_response)]
+        retriever = MagicMock()
+        retriever.retrieve.return_value = sample_retrieval_result
+        await run_study("João, 45 anos, PA 80/50", "clinical_case", retriever)
+        assert "João" not in str(retriever.retrieve.call_args)
+
+    async def test_study_still_searches_the_typed_topic_when_planner_fails(
+        self, http, llm_http, sample_pedagogical_response
+    ) -> None:
+        http.routes["/search"] = httpx.Response(200, json={"results": [SOURCE]})
+        llm_http.answers = ["não entendi", _lesson(sample_pedagogical_response)]
+        assert (await self._handle())["error"] is None
+        assert json.loads(http.requests[0].content)["query"] == "choque séptico"
+
     async def test_deep_mode_teaches_from_recent_sources_alone(
         self, http, llm_http, sample_pedagogical_response, monkeypatch
     ) -> None:

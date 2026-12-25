@@ -26,7 +26,7 @@ O motor de busca é o **[Med-Search Gateway](https://github.com/Thedocwhocode/me
 - 🏅 **Nível de evidência** — cada fonte diz se é oficial, diretriz, literatura ou FOAMed, com alerta de retratação
 - 📄 **Metadados científicos** — título, autores, DOI, journal, ano, citações e o trecho que responde
 - 📥 **Links PDF gratuitos** — acesso aberto legal
-- 📚 **Aulas com fonte** — `/study`, `/deep` e `/case`; sem fonte recuperada, não há aula
+- 📚 **Aulas com fonte** — `/study`, `/deep` e `/case`; sem fonte recuperada, não há aula. No `/case`, a busca recebe só o tema que o LLM identifica (sem tema, o pedido é recusado); o texto do caso vai para os LLMs (Groq e DeepSeek), então não inclua dados que identifiquem o paciente
 - ⚡ **Cache inteligente** — resposta em <200ms para queries repetidas (Redis + SQLite fallback)
 - 📊 **Dashboard de métricas** — taxa de uso, top usuários, top 10 assuntos, artigos mais pesquisados
 - 🗄️ **Dataset para ML** — artigos catalogados por categoria (ressuscitação, sepse, cardiologia, etc.)

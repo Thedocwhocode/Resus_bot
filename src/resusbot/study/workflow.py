@@ -41,22 +41,32 @@ class NoContextError(Exception):
     """Nenhuma fonte respondeu: não há base para montar a aula."""
 
 
+class UnidentifiedCaseError(Exception):
+    """O LLM não disse que síndrome buscar, e o texto do caso não sai no lugar dela."""
+
+
 async def run_study(
     query: str,
     mode_override: str | None = None,
     retriever: MedicalRAGRetriever | None = None,
 ) -> PedagogicalResponse:
-    """Levanta NoContextError se nada foi recuperado e LLMError se a síntese falhar."""
+    """
+    Levanta UnidentifiedCaseError se o caso clínico não revelou um tema, NoContextError se nada foi
+    recuperado e LLMError se a síntese falhar.
+    """
     plan = await _plan(query)
     mode = StudyMode(mode_override) if mode_override else plan.mode
-    queries = [query, *plan.queries]
+    topic, queries = plan.topic.strip() or query, [query, *plan.queries]
     if mode is StudyMode.CLINICAL_CASE:
         # A vinheta descreve um paciente: só a síndrome vai para a busca
-        queries = med_search.unique_queries(*plan.queries) or [plan.topic]
+        queries = med_search.unique_queries(*plan.queries) or med_search.unique_queries(plan.topic)
+        if not queries:
+            raise UnidentifiedCaseError
+        topic = plan.topic.strip() or queries[0]
 
     main, corpus, recent = await asyncio.gather(
         _search(queries, max_results=8),
-        _corpus_context(retriever, plan.topic),
+        _corpus_context(retriever, topic),
         _search(queries, max_results=5, recent=True) if mode is StudyMode.DEEP_DIVE else _nothing(),
     )
     context = "\n\n".join(filter(None, [med_search.render_for_prompt(main), corpus]))
@@ -88,15 +98,13 @@ async def run_study(
 
 
 async def _plan(query: str) -> StudyPlan:
-    """O plano sempre traz um tema: o texto original, se o LLM falhar ou não disser nada."""
+    """Plano vazio se o LLM falhar."""
     try:
-        plan = await llm.ask(
+        return await llm.ask(
             llm.fast_model(), STUDY_PLANNER_PROMPT, query, StudyPlan, "StudyPlanner"
         )
     except llm.LLMError:
-        plan = StudyPlan()
-    plan.topic = plan.topic.strip() or query
-    return plan
+        return StudyPlan()
 
 
 async def _nothing() -> MedSearchResponse:
