@@ -380,6 +380,34 @@ class TestStudyPipeline:
         assert sorted(ranges, key=str) == [None, "year"]
         assert "EXTERNAL SEARCH" in llm_http.prompts[-1][1]["content"]
 
+    @pytest.mark.parametrize(
+        "plan",
+        ['{"topic": "choque cardiogênico"}', '{"topic": "choque cardiogênico", "queries": [" "]}'],
+    )
+    async def test_vignette_stays_out_when_plan_has_no_queries(
+        self, http, llm_http, sample_pedagogical_response, plan
+    ) -> None:
+        http.routes["/search"] = httpx.Response(200, json={"results": [SOURCE]})
+        llm_http.answers = [plan, _lesson(sample_pedagogical_response)]
+        await self._handle(mode="clinical_case")
+        body = json.loads(http.requests[0].content)
+        assert [body["query"], *body["queries"]] == ["choque cardiogênico"]
+
+    async def test_deep_mode_teaches_from_recent_sources_alone(
+        self, http, llm_http, sample_pedagogical_response, monkeypatch
+    ) -> None:
+        from resusbot.tools import med_search
+
+        async def only_recent(queries, *, time_range=None, **_):
+            if time_range is None:
+                raise med_search.MedSearchError("fora do ar")
+            return med_search.MedSearchResponse.model_validate({"results": [SOURCE]})
+
+        monkeypatch.setattr(med_search, "search", only_recent)
+        llm_http.answers = ["{}", _lesson(sample_pedagogical_response)]
+        assert (await self._handle(mode="deep_dive"))["error"] is None
+        assert "MAP 65 mmHg" in llm_http.prompts[-1][1]["content"]
+
     async def test_no_sources_means_no_lesson(self, http, llm_http) -> None:
         http.routes["/search"] = httpx.Response(503)
         llm_http.answers = ["{}"]
@@ -425,7 +453,31 @@ class TestTelegramStudyHandler:
 
         assert "\\(séptico\\)\\." in update.message.reply_text.call_args[0][0]
         assert "Sepsis" in typing.edit_text.call_args[0][0]
-        assert len(context.user_data["study_pages_7"]) >= 3
+
+    async def test_buttons_of_an_old_lesson_keep_their_own_pages(self) -> None:
+        from resusbot.telegram import study_handlers as sh
+
+        user_data: dict = {}
+        old, new = (
+            MagicMock(message_id=10, **{"chat.id": 1}),
+            MagicMock(message_id=11, **{"chat.id": 1}),
+        )
+        sh._store_pages(user_data, old, ["sepse 1", "sepse 2"])
+        sh._store_pages(user_data, new, ["AVC 1", "AVC 2"])
+
+        update, context = MagicMock(), MagicMock()
+        update.callback_query.answer = AsyncMock()
+        update.callback_query.edit_message_text = edit = AsyncMock()
+        update.callback_query.data = "study_page:1"
+        update.callback_query.message = old
+        context.user_data = user_data
+        await sh.study_page_callback(update, context)
+        assert edit.call_args[0][0] == "sepse 2"
+
+        for i in range(20, 20 + sh._MAX_STORED_LESSONS):
+            sh._store_pages(user_data, MagicMock(message_id=i, **{"chat.id": 1}), ["a", "b"])
+        await sh.study_page_callback(update, context)
+        assert "expirada" in edit.call_args[0][0]
 
     def test_citation_is_valid_markdown_v2(self, sample_pedagogical_response) -> None:
         cited = sample_pedagogical_response.model_copy(

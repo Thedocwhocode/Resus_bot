@@ -12,6 +12,7 @@ Free text that starts with study keywords is also routed here by message_handler
 from __future__ import annotations
 
 import time
+from typing import Any
 
 import structlog
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -26,6 +27,7 @@ from resusbot.telegram.study_formatters import format_pedagogical_response
 log: structlog.stdlib.BoundLogger = structlog.get_logger(__name__)
 
 _study_service = None
+_MAX_STORED_LESSONS = 5  # aulas por usuário cujos botões continuam funcionando
 
 
 def get_study_service():  # type: ignore[return]
@@ -141,9 +143,8 @@ async def _process_study_query(
                 parse_mode=ParseMode.MARKDOWN_V2,
                 reply_markup=_build_keyboard(pages, 0),
             )
-            # Store extra pages in context for pagination callback
             if context.user_data is not None and len(pages) > 1:
-                context.user_data[f"study_pages_{user_id}"] = pages
+                _store_pages(context.user_data, typing_msg, pages)
         else:
             await typing_msg.edit_text(
                 str(response)[:4000],
@@ -158,6 +159,14 @@ async def _process_study_query(
             "⚠️ Erro ao processar\\. Tente novamente\\.",
             parse_mode=ParseMode.MARKDOWN_V2,
         )
+
+
+def _store_pages(user_data: dict[Any, Any], message: Any, pages: list[str]) -> None:
+    """Guarda as páginas pela mensagem que tem os botões: cada aula navega só nas suas."""
+    lessons = user_data.setdefault("study_pages", {})
+    lessons[(message.chat.id, message.message_id)] = pages
+    while len(lessons) > _MAX_STORED_LESSONS:
+        lessons.pop(next(iter(lessons)))
 
 
 def _build_keyboard(pages: list[str], current: int) -> InlineKeyboardMarkup | None:
@@ -182,15 +191,15 @@ async def study_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     query = update.callback_query
     await query.answer()
 
-    user_id = update.effective_user.id
     page_idx = int(query.data.split(":")[1])  # type: ignore[union-attr]
 
     pages: list[str] | None = None
-    if context.user_data:
-        pages = context.user_data.get(f"study_pages_{user_id}")
+    if context.user_data and query.message:
+        key = (query.message.chat.id, query.message.message_id)
+        pages = context.user_data.get("study_pages", {}).get(key)
 
     if not pages or page_idx >= len(pages):
-        await query.edit_message_text("Sessão expirada\\. Use /study novamente\\.")
+        await query.edit_message_text("Sessão expirada. Use /study novamente.")
         return
 
     await query.edit_message_text(

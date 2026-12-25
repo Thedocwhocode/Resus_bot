@@ -111,8 +111,10 @@ async def test_lookup_doi_merges_sources(http):
     http.routes["unpaywall"] = httpx.Response(
         200, json={"best_oa_location": {"url_for_pdf": "http://pdf", "url": "http://page"}}
     )
-    article = await lookup_doi("10.1/x")
-    assert article is not None
+    found = await lookup_doi("10.1/x")
+    assert found is not None
+    article, complete = found
+    assert complete
     assert (article.title, article.year, article.journal) == ("ROX index", 2019, "AJRCCM")
     assert article.authors == "A X, B X, C X et al."
     assert (article.citation_count, article.oa_pdf_url) == (7, "http://pdf")
@@ -122,8 +124,10 @@ async def test_lookup_doi_survives_without_extras(http):
     http.routes["crossref"] = httpx.Response(200, json={"message": _WORK})
     http.routes["openalex"] = httpx.ReadTimeout("lento")
     http.routes["unpaywall"] = httpx.Response(200, json={"best_oa_location": None})
-    article = await lookup_doi("10.1/x")
-    assert article is not None
+    found = await lookup_doi("10.1/x")
+    assert found is not None
+    article, complete = found
+    assert not complete
     assert article.citation_count is None and article.oa_pdf_url is None
 
 

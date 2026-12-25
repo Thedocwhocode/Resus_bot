@@ -49,19 +49,22 @@ async def run_study(
     plan = await _plan(query)
     mode = StudyMode(mode_override) if mode_override else plan.mode
     queries = [query, *plan.queries]
-    if mode is StudyMode.CLINICAL_CASE and plan.queries:
-        queries = plan.queries  # a vinheta descreve um paciente: só a síndrome vai para a busca
+    if mode is StudyMode.CLINICAL_CASE:
+        # A vinheta descreve um paciente: só a síndrome vai para a busca
+        queries = med_search.unique_queries(*plan.queries) or [plan.topic]
 
     main, corpus, recent = await asyncio.gather(
         _search(queries, max_results=8),
-        _corpus_context(retriever, plan.topic or query),
+        _corpus_context(retriever, plan.topic),
         _search(queries, max_results=5, recent=True) if mode is StudyMode.DEEP_DIVE else _nothing(),
     )
     context = "\n\n".join(filter(None, [med_search.render_for_prompt(main), corpus]))
+    updates = med_search.render_for_prompt(recent)
+    if not context:
+        context, updates = updates, ""  # só o último ano respondeu: ele vira a base da aula
     if not context:
         raise NoContextError
 
-    updates = med_search.render_for_prompt(recent)
     prompt = USER_PROMPT_TEMPLATE.format(
         context=context,
         query=query,
@@ -84,12 +87,15 @@ async def run_study(
 
 
 async def _plan(query: str) -> StudyPlan:
+    """O plano sempre traz um tema: o texto original, se o LLM falhar ou não disser nada."""
     try:
-        return await llm.ask(
+        plan = await llm.ask(
             llm.fast_model(), STUDY_PLANNER_PROMPT, query, StudyPlan, "StudyPlanner"
         )
     except llm.LLMError:
-        return StudyPlan(topic=query)
+        plan = StudyPlan()
+    plan.topic = plan.topic.strip() or query
+    return plan
 
 
 async def _nothing() -> MedSearchResponse:

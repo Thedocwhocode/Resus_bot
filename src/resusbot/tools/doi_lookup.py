@@ -35,9 +35,14 @@ def parse_doi(query: str) -> str | None:
 
 
 async def _get_json(source: str, url: str, params: dict[str, str]) -> dict[str, Any] | None:
-    """JSON da fonte complementar, ou None: citações e PDF enriquecem, mas não são essenciais."""
+    """
+    JSON da fonte complementar: vazio se ela não conhece o DOI, None se ela falhou.
+    Citações e PDF enriquecem a resposta, mas não são essenciais.
+    """
     try:
         resp = await get_http_client().get(url, params=params)
+        if resp.status_code == 404:
+            return {}
         resp.raise_for_status()
         data = resp.json()
         return data if isinstance(data, dict) else None
@@ -59,8 +64,10 @@ async def _crossref(doi: str) -> dict[str, Any] | None:
         raise DoiLookupError from exc
 
 
-async def lookup_doi(doi: str) -> MedSearchResult | None:
-    """Metadados do artigo; None se o DOI não existir no Crossref."""
+async def lookup_doi(doi: str) -> tuple[MedSearchResult, bool] | None:
+    """
+    O artigo e se todas as fontes responderam; None se o DOI não existir no Crossref.
+    """
     work, openalex, unpaywall = await asyncio.gather(
         _crossref(doi),
         _get_json(
@@ -77,6 +84,7 @@ async def lookup_doi(doi: str) -> MedSearchResult | None:
     if work is None:
         return None
 
+    complete = openalex is not None and unpaywall is not None
     names = [
         f"{a.get('given', '')} {a.get('family', '')}".strip() for a in work.get("author") or []
     ]
@@ -84,7 +92,7 @@ async def lookup_doi(doi: str) -> MedSearchResult | None:
     date_parts = (work.get("published") or {}).get("date-parts") or [[None]]
     openalex = openalex or {}
     location = (unpaywall or {}).get("best_oa_location") or {}
-    return MedSearchResult(
+    article = MedSearchResult(
         title=(work.get("title") or ["Sem título"])[0],
         url=f"https://doi.org/{doi}",
         evidence_tier="tier_3",
@@ -96,3 +104,4 @@ async def lookup_doi(doi: str) -> MedSearchResult | None:
         oa_pdf_url=location.get("url_for_pdf") or location.get("url"),
         is_retracted=openalex.get("is_retracted"),
     )
+    return article, complete

@@ -114,6 +114,33 @@ async def test_doi_goes_to_registries_not_to_gateway(http, llm_http):
     assert llm_http.prompts == []
 
 
+async def test_doi_is_partial_only_when_a_source_failed(http, llm_http):
+    http.routes["crossref"] = httpx.Response(200, json={"message": {"title": ["T"]}})
+    unknown = await run_research("10.1164/rccm.1")  # 404 no OpenAlex e no Unpaywall é resposta
+    assert not unknown.partial
+    http.routes["unpaywall"] = httpx.ReadTimeout("lento")
+    down = await run_research("10.1164/rccm.1")
+    assert down.partial
+    assert "ressalvas" in down.text  # a falta do link de PDF pode ser só a queda da fonte
+
+
+async def test_oversized_first_source_still_fits_and_hidden_pdf_is_not_charged(
+    http, llm_http, redis
+):
+    huge = {
+        **PAPER,
+        "doi": "10.1/enorme",
+        "journal": "J. " * 2000,
+        "oa_pdf_url": "https://example.org/" + "a" * 4000 + ".pdf",
+    }
+    http.routes["/search"] = gateway(huge)
+    payload = await ResearchService().handle("fonte enorme", telegram_id=9006)
+    assert len(escape_markdown_v2(payload["response"])) <= 3700
+    assert "PDF:" not in payload["response"]
+    assert "https://doi.org/10.1/enorme" in payload["response"]
+    assert not credits_service.is_billable(payload)
+
+
 async def test_failure_and_empty_are_different_messages(http, llm_http):
     http.routes["/search"] = httpx.Response(503)
     down = await run_research("x y")
@@ -175,7 +202,8 @@ async def test_partial_answer_expires_soon_and_skips_sqlite(http, llm_http, redi
     service = ResearchService()
     await service.handle("busca parcial", telegram_id=9004)
     (key,) = await redis.keys("cache:query:*")
-    assert await redis.ttl(key) <= research_workflow.settings.cache_partial_ttl_seconds
+    # -1 seria uma chave sem validade
+    assert 0 < await redis.ttl(key) <= research_workflow.settings.cache_partial_ttl_seconds
     await redis.flushall()
     assert (await service.handle("busca parcial", telegram_id=9004))["cache_hit"] is False
 

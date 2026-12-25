@@ -32,6 +32,7 @@ log: structlog.stdlib.BoundLogger = structlog.get_logger(__name__)
 # O Telegram aceita 4096 caracteres; a margem cobre o rodapé e as barras de escape.
 _MAX_ESCAPED_CHARS = 3700
 _EXCERPT_CHARS = 280
+_MAX_LINK_CHARS = 400  # link cortado não abre: acima disto ele é omitido
 
 UNAVAILABLE = (
     "O serviço de busca está fora do ar no momento. Tente novamente em alguns minutos. "
@@ -98,14 +99,15 @@ async def _plan(query: str) -> SearchPlan:
 
 async def _research_doi(doi: str) -> ResearchResult:
     try:
-        article = await lookup_doi(doi)
+        found = await lookup_doi(doi)
     except DoiLookupError:
         return ResearchResult(UNAVAILABLE, failed=True)
-    if article is None:
+    if found is None:
         text = f"O DOI {doi} não existe no Crossref. Confira se foi copiado inteiro."
         return ResearchResult(text, partial=True)  # DOI recém-publicado pode demorar a aparecer
-    text, shown = _render([article], partial=False)
-    return ResearchResult(text, articles=shown)
+    article, complete = found
+    text, shown = _render([article], partial=not complete)
+    return ResearchResult(text, articles=shown, partial=not complete)
 
 
 # ── Apresentação ─────────────────────────────────────────────────────────────
@@ -116,6 +118,8 @@ def _render(results: list[MedSearchResult], *, partial: bool) -> tuple[str, list
     text = _PARTIAL if partial else ""
     shown: list[MedSearchResult] = []
     for item in results:
+        if len(item.oa_pdf_url or "") > _MAX_LINK_CHARS:
+            item = item.model_copy(update={"oa_pdf_url": None})  # não aparece, então não é cobrado
         candidate = "\n\n".join(filter(None, [text, _render_item(len(shown) + 1, item)]))
         if shown and len(escape_markdown_v2(candidate)) > _MAX_ESCAPED_CHARS:
             break
@@ -141,8 +145,9 @@ def _render_item(number: int, item: MedSearchResult) -> str:
     if item.authors:
         lines.append(f"👥 {_clip(item.authors, 160)}")
     if any(origin):
-        lines.append("📅 " + " | ".join(filter(None, origin)))
-    lines.append(f"🔗 {link}")
+        lines.append("📅 " + _clip(" | ".join(filter(None, origin)), 120))
+    if len(link) <= _MAX_LINK_CHARS:
+        lines.append(f"🔗 {link}")
     if item.oa_pdf_url:
         lines.append(f"📥 PDF: {item.oa_pdf_url}")
     if item.citation_count is not None:
