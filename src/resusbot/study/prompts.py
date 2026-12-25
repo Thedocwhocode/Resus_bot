@@ -82,6 +82,9 @@ EXTERNAL_SECTION_TEMPLATE = """EXTERNAL SEARCH — RECENT UPDATES (deep mode):
 {external_results}
 Label these as external updates in your response. Do not mix with core content."""
 
+RECENT_ONLY_NOTE = """ONLY SOURCES FROM THE LAST 12 MONTHS WERE RETRIEVED. Established guidelines may be missing:
+say so in `uncertainties`."""
+
 STUDY_PLANNER_PROMPT = """You prepare a medical study session. Read the student's request and return:
 
 mode:

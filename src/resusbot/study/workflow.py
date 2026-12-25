@@ -21,6 +21,7 @@ from resusbot.rag.enrichment import ClinicalEnricher
 from resusbot.study.models import PedagogicalResponse, StudyMode, StudyPlan
 from resusbot.study.prompts import (
     EXTERNAL_SECTION_TEMPLATE,
+    RECENT_ONLY_NOTE,
     STUDY_PLANNER_PROMPT,
     SYSTEM_PROMPTS,
     USER_PROMPT_TEMPLATE,
@@ -60,8 +61,8 @@ async def run_study(
     )
     context = "\n\n".join(filter(None, [med_search.render_for_prompt(main), corpus]))
     updates = med_search.render_for_prompt(recent)
-    if not context:
-        context, updates = updates, ""  # só o último ano respondeu: ele vira a base da aula
+    if not context and updates:  # só o último ano respondeu: ele vira a base da aula
+        context, updates = f"{RECENT_ONLY_NOTE}\n\n{updates}", ""
     if not context:
         raise NoContextError
 

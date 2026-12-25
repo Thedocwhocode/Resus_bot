@@ -406,7 +406,9 @@ class TestStudyPipeline:
         monkeypatch.setattr(med_search, "search", only_recent)
         llm_http.answers = ["{}", _lesson(sample_pedagogical_response)]
         assert (await self._handle(mode="deep_dive"))["error"] is None
-        assert "MAP 65 mmHg" in llm_http.prompts[-1][1]["content"]
+        prompt = llm_http.prompts[-1][1]["content"]
+        assert "MAP 65 mmHg" in prompt
+        assert "ONLY SOURCES FROM THE LAST 12 MONTHS" in prompt
 
     async def test_no_sources_means_no_lesson(self, http, llm_http) -> None:
         http.routes["/search"] = httpx.Response(503)
