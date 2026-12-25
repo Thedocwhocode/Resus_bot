@@ -13,6 +13,9 @@ search:
   safe_search: 0
   autocomplete: ""
   default_lang: "pt-BR"
+  formats:  # o Med-Search consulta em JSON; sem isto o SearXNG responde 403
+    - html
+    - json
 
 engines:
   - name: google

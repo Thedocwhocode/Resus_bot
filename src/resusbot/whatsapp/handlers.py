@@ -39,10 +39,10 @@ _STUDY_COMMANDS = {
 
 @dataclass
 class IncomingMessage:
-    chat_id: str      # "5511999999999@c.us"
-    body: str         # raw message text
+    chat_id: str  # "5511999999999@c.us"
+    body: str  # raw message text
     sender_name: str  # display name (may be empty)
-    is_group: bool    # True if from a group
+    is_group: bool  # True if from a group
 
     @property
     def user_int_id(self) -> int:
@@ -113,7 +113,7 @@ async def dispatch(msg: IncomingMessage) -> None:
     # ── /study  /deep  /case ─────────────────────────────────────────────────
     for cmd, mode in _STUDY_COMMANDS.items():
         if lower.startswith(cmd):
-            query = body[len(cmd):].strip()
+            query = body[len(cmd) :].strip()
             if not query:
                 await wa_client.send_text(
                     msg.chat_id,
@@ -124,15 +124,13 @@ async def dispatch(msg: IncomingMessage) -> None:
             return
 
     # ── /search or plain text → research pipeline ─────────────────────────────
-    if lower.startswith("/search"):
-        query = body[7:].strip()
-    else:
-        query = body  # plain text goes to research pipeline
+    query = body[7:].strip() if lower.startswith("/search") else body
 
     await _handle_research(msg, query)
 
 
 # ── Internal handlers ─────────────────────────────────────────────────────────
+
 
 async def _handle_research(msg: IncomingMessage, raw_query: str) -> None:
     query = clean(raw_query)
@@ -157,9 +155,7 @@ async def _handle_research(msg: IncomingMessage, raw_query: str) -> None:
             )
             return
 
-        await wa_client.send_text(
-            msg.chat_id, format_research_response(result["response"])
-        )
+        await wa_client.send_text(msg.chat_id, format_research_response(result["response"]))
         log.info(
             "wa_research_done",
             chat_id=msg.chat_id[:12],

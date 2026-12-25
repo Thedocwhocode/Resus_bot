@@ -19,8 +19,8 @@ from resusbot.whatsapp.formatters import (
 )
 from resusbot.whatsapp.handlers import IncomingMessage, parse_openwa_payload
 
-
 # ── IncomingMessage ───────────────────────────────────────────────────────────
+
 
 class TestIncomingMessage:
     def test_user_int_id_is_stable(self) -> None:
@@ -45,6 +45,7 @@ class TestIncomingMessage:
 
 
 # ── parse_openwa_payload ──────────────────────────────────────────────────────
+
 
 class TestParseOpenwaPayload:
     def _payload(self, **overrides) -> dict:
@@ -100,6 +101,7 @@ class TestParseOpenwaPayload:
 
 # ── formatters ────────────────────────────────────────────────────────────────
 
+
 class TestWhatsAppFormatters:
     def test_format_error(self) -> None:
         result = format_error("something went wrong")
@@ -111,35 +113,25 @@ class TestWhatsAppFormatters:
         assert "This is the answer." in result
         assert "julgamento clínico" in result
 
-    def test_format_pedagogical_response_pages(
-        self, sample_pedagogical_response
-    ) -> None:
+    def test_format_pedagogical_response_pages(self, sample_pedagogical_response) -> None:
         pages = format_pedagogical_response(sample_pedagogical_response)
         assert len(pages) >= 3
 
-    def test_format_pedagogical_response_size(
-        self, sample_pedagogical_response
-    ) -> None:
+    def test_format_pedagogical_response_size(self, sample_pedagogical_response) -> None:
         pages = format_pedagogical_response(sample_pedagogical_response)
         for page in pages:
             assert len(page) <= 4096
 
-    def test_format_pedagogical_disclaimer_every_page(
-        self, sample_pedagogical_response
-    ) -> None:
+    def test_format_pedagogical_disclaimer_every_page(self, sample_pedagogical_response) -> None:
         pages = format_pedagogical_response(sample_pedagogical_response)
         for page in pages:
             assert "julgamento clínico" in page
 
-    def test_format_pedagogical_topic_in_first_page(
-        self, sample_pedagogical_response
-    ) -> None:
+    def test_format_pedagogical_topic_in_first_page(self, sample_pedagogical_response) -> None:
         pages = format_pedagogical_response(sample_pedagogical_response)
         assert "Sepsis" in pages[0]
 
-    def test_extra_page_for_external_updates(
-        self, sample_pedagogical_response
-    ) -> None:
+    def test_extra_page_for_external_updates(self, sample_pedagogical_response) -> None:
         resp = sample_pedagogical_response.model_copy(
             update={"external_update_notes": ["SSC 2024 update"]}
         )
@@ -149,6 +141,7 @@ class TestWhatsAppFormatters:
 
 
 # ── dispatch routing ──────────────────────────────────────────────────────────
+
 
 class TestDispatch:
     def _msg(self, body: str) -> IncomingMessage:
@@ -162,8 +155,11 @@ class TestDispatch:
     @pytest.mark.asyncio
     async def test_help_command(self) -> None:
         msg = self._msg("/help")
-        with patch("resusbot.whatsapp.handlers.wa_client.send_text", new_callable=AsyncMock) as mock_send:
+        with patch(
+            "resusbot.whatsapp.handlers.wa_client.send_text", new_callable=AsyncMock
+        ) as mock_send:
             from resusbot.whatsapp.handlers import dispatch
+
             await dispatch(msg)
             mock_send.assert_called_once()
             call_args = mock_send.call_args[0]
@@ -172,8 +168,11 @@ class TestDispatch:
     @pytest.mark.asyncio
     async def test_study_command_no_query(self) -> None:
         msg = self._msg("/study")
-        with patch("resusbot.whatsapp.handlers.wa_client.send_text", new_callable=AsyncMock) as mock_send:
+        with patch(
+            "resusbot.whatsapp.handlers.wa_client.send_text", new_callable=AsyncMock
+        ) as mock_send:
             from resusbot.whatsapp.handlers import dispatch
+
             await dispatch(msg)
             mock_send.assert_called_once()
             assert "/study" in mock_send.call_args[0][1]
@@ -181,7 +180,9 @@ class TestDispatch:
     @pytest.mark.asyncio
     async def test_plain_text_routes_to_research(self) -> None:
         msg = self._msg("ROX index sepse ventilation")
-        research_mock = AsyncMock(return_value={"response": "Answer text", "error": None, "cache_hit": False})
+        research_mock = AsyncMock(
+            return_value={"response": "Answer text", "error": None, "cache_hit": False}
+        )
         with (
             patch("resusbot.whatsapp.handlers.wa_client.send_text", new_callable=AsyncMock),
             patch("resusbot.services.research_service.research_service") as svc_mock,
@@ -190,6 +191,7 @@ class TestDispatch:
             # Just verify no exception is raised — full service is tested in other tests
             try:
                 from resusbot.whatsapp.handlers import _handle_research
+
                 await _handle_research(msg, msg.body)
             except Exception:
                 pass  # service not fully initialized in tests — routing logic is what matters
@@ -197,12 +199,17 @@ class TestDispatch:
     @pytest.mark.asyncio
     async def test_search_command_routes_to_research(self) -> None:
         msg = self._msg("/search ROX index")
-        with patch("resusbot.whatsapp.handlers.wa_client.send_text", new_callable=AsyncMock):
+        payload = {"response": "Resposta", "cache_hit": False}
+        with (
+            patch("resusbot.whatsapp.handlers.wa_client.send_text", new_callable=AsyncMock) as send,
+            patch("resusbot.services.research_service.research_service") as service,
+        ):
             from resusbot.whatsapp.handlers import dispatch
-            try:
-                await dispatch(msg)
-            except Exception:
-                pass  # service not available in unit test — routing logic tested
+
+            service.handle = AsyncMock(return_value=payload)
+            await dispatch(msg)
+        assert service.handle.call_args.kwargs["query"] == "ROX index"
+        assert "Resposta" in send.call_args[0][1]
 
 
 # ── conftest fixture reuse ────────────────────────────────────────────────────
@@ -229,13 +236,31 @@ def sample_pedagogical_response() -> PedagogicalResponse:
             recognition="qSOFA ≥2 or SOFA change ≥2 with suspected infection",
             pathophysiology="Dysregulated host immune response → distributive shock → MOF",
             initial_management="Cultures → antibiotics (1h) → 30mL/kg crystalloid → vasopressors",
-            decision_points=["MAP <65 after fluids? → norepinephrine", "Source identified? → control within 6-12h"],
+            decision_points=[
+                "MAP <65 after fluids? → norepinephrine",
+                "Source identified? → control within 6-12h",
+            ],
         ),
-        first_hour_actions=["Blood cultures ×2", "Broad-spectrum antibiotics", "Lactate", "IV fluids"],
-        common_errors=["Delaying antibiotics for cultures", "Over-resuscitating after initial bolus"],
+        first_hour_actions=[
+            "Blood cultures ×2",
+            "Broad-spectrum antibiotics",
+            "Lactate",
+            "IV fluids",
+        ],
+        common_errors=[
+            "Delaying antibiotics for cultures",
+            "Over-resuscitating after initial bolus",
+        ],
         socratic_questions=["Why norepinephrine over dopamine?", "When to stop fluids?"],
         high_yield_takeaways=["qSOFA≥2 = red flag", "Abx within 1h", "NE first-line vasopressor"],
-        citations=[Citation(source="Rosen's EM", section="Ch 130", page="1680", snippet="Early recognition is key")],
+        citations=[
+            Citation(
+                source="Rosen's EM",
+                section="Ch 130",
+                page="1680",
+                snippet="Early recognition is key",
+            )
+        ],
         next_study_step="Septic shock vasopressors",
         uncertainties="Optimal resuscitation volume debated (SMART trial).",
         external_update_notes=[],

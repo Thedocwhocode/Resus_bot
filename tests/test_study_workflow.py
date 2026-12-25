@@ -7,8 +7,10 @@ so the test suite runs without GPU or API keys.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from resusbot.rag.enrichment import ClinicalEnricher
@@ -19,14 +21,11 @@ from resusbot.study.models import (
     PedagogicalResponse,
     StudyMode,
 )
-from resusbot.study.prompts import (
-    QUERY_CLASSIFIER_PROMPT,
-    SYSTEM_PROMPTS,
-)
+from resusbot.study.prompts import SYSTEM_PROMPTS
 from resusbot.telegram.study_formatters import format_pedagogical_response
 
-
 # ── Fixtures ──────────────────────────────────────────────────────────────────
+
 
 @pytest.fixture()
 def sample_pedagogical_response() -> PedagogicalResponse:
@@ -119,6 +118,7 @@ def sample_retrieval_result() -> RetrievalResult:
 
 # ── ClinicalEnricher tests ────────────────────────────────────────────────────
 
+
 class TestClinicalEnricher:
     def test_keyword_fallback_sepsis(self) -> None:
         enricher = ClinicalEnricher()
@@ -130,7 +130,9 @@ class TestClinicalEnricher:
 
     def test_keyword_fallback_airway(self) -> None:
         enricher = ClinicalEnricher()
-        result = enricher._enrich_keywords("RSI with videolaryngoscopy for rapid sequence intubation")
+        result = enricher._enrich_keywords(
+            "RSI with videolaryngoscopy for rapid sequence intubation"
+        )
         assert "airway" in result["clinical_categories"]
 
     def test_keyword_fallback_multiple_categories(self) -> None:
@@ -145,19 +147,27 @@ class TestClinicalEnricher:
 
     def test_format_for_prompt_empty(self) -> None:
         enricher = ClinicalEnricher()
-        result = enricher.format_for_prompt({"clinical_categories": [], "diseases": [], "drugs": [], "procedures": []})
+        result = enricher.format_for_prompt(
+            {"clinical_categories": [], "diseases": [], "drugs": [], "procedures": []}
+        )
         assert "No specific entities" in result
 
     def test_format_for_prompt_with_categories(self) -> None:
         enricher = ClinicalEnricher()
         result = enricher.format_for_prompt(
-            {"clinical_categories": ["sepsis", "shock"], "diseases": [], "drugs": [], "procedures": []}
+            {
+                "clinical_categories": ["sepsis", "shock"],
+                "diseases": [],
+                "drugs": [],
+                "procedures": [],
+            }
         )
         assert "sepsis" in result
         assert "shock" in result
 
 
 # ── RetrievalResult tests ─────────────────────────────────────────────────────
+
 
 class TestRetrievalResult:
     def test_citations_as_text(self, sample_retrieval_result: RetrievalResult) -> None:
@@ -177,6 +187,7 @@ class TestRetrievalResult:
 
 
 # ── PedagogicalResponse schema tests ─────────────────────────────────────────
+
 
 class TestPedagogicalResponseSchema:
     def test_valid_response(self, sample_pedagogical_response: PedagogicalResponse) -> None:
@@ -221,6 +232,7 @@ class TestPedagogicalResponseSchema:
 
 # ── Prompts tests ─────────────────────────────────────────────────────────────
 
+
 class TestPrompts:
     def test_all_modes_have_system_prompts(self) -> None:
         assert "20_80" in SYSTEM_PROMPTS
@@ -232,14 +244,9 @@ class TestPrompts:
             assert "20/80" in prompt, f"Mode {mode} missing 20/80"
             assert "Feynman" in prompt, f"Mode {mode} missing Feynman"
 
-    def test_classifier_prompt_format(self) -> None:
-        formatted = QUERY_CLASSIFIER_PROMPT.format(query="sepsis management")
-        assert "sepsis management" in formatted
-        assert "20_80" in formatted
-        assert "deep_dive" in formatted
-
 
 # ── Telegram formatters tests ─────────────────────────────────────────────────
+
 
 class TestStudyFormatters:
     def test_format_returns_list_of_pages(
@@ -269,9 +276,7 @@ class TestStudyFormatters:
         for page in pages:
             assert "julgamento clínico" in page
 
-    def test_extra_page_for_updates(
-        self, sample_pedagogical_response: PedagogicalResponse
-    ) -> None:
+    def test_extra_page_for_updates(self, sample_pedagogical_response: PedagogicalResponse) -> None:
         resp = sample_pedagogical_response.model_copy(
             update={"external_update_notes": ["SSC 2024: bundle updated"]}
         )
@@ -304,6 +309,7 @@ class TestStudyFormatters:
 
 # ── StudyService graceful degradation ─────────────────────────────────────────
 
+
 class TestStudyServiceDegradation:
     @pytest.mark.asyncio
     async def test_missing_deepseek_key(self) -> None:
@@ -315,14 +321,177 @@ class TestStudyServiceDegradation:
             result = await svc.handle(query="sepsis", telegram_id=12345)
         assert result["error"] == "missing_config"
 
-    @pytest.mark.asyncio
-    async def test_missing_rag_config(self) -> None:
+    async def test_broken_corpus_falls_back_to_gateway(self, monkeypatch) -> None:
+        from resusbot.study import service
+
+        monkeypatch.setattr(service.settings, "rag_corpus_dir", "/nao/existe")
+        monkeypatch.setattr(service.settings, "rag_persist_dir", "/nao/existe")
+        svc = service.StudyService()
+        with patch.object(svc, "_load_corpus", side_effect=ImportError("llama_index")) as load:
+            assert await svc._get_retriever() is None
+            assert await svc._get_retriever() is None
+        load.assert_called_once()
+
+
+# ── Pipeline completo: Agno de verdade, rede simulada ─────────────────────────
+
+SOURCE = {"title": "SSC 2021", "url": "https://sccm.org/ssc", "content": "MAP 65 mmHg"}
+
+
+def _lesson(sample: PedagogicalResponse, *urls: str) -> str:
+    citations = [Citation(source="SSC 2021", url=u) for u in urls]
+    return sample.model_copy(update={"citations": citations}).model_dump_json()
+
+
+class TestStudyPipeline:
+    async def _handle(self, mode: str = "20_80") -> dict:
         from resusbot.study.service import StudyService
 
-        svc = StudyService()
-        with patch("resusbot.study.service.settings") as mock_settings:
-            mock_settings.deepseek_api_key = "fake-key"
-            mock_settings.rag_corpus_dir = ""
-            mock_settings.rag_persist_dir = ""
-            result = await svc.handle(query="sepsis", telegram_id=12345)
-        assert result["error"] == "rag_not_ready"
+        return await StudyService().handle("choque séptico", telegram_id=1, mode_override=mode)
+
+    async def test_lesson_from_gateway_without_local_corpus(
+        self, http, llm_http, sample_pedagogical_response
+    ) -> None:
+        http.routes["/search"] = httpx.Response(200, json={"results": [SOURCE]})
+        llm_http.answers = [
+            '{"mode": "20_80", "topic": "choque séptico", "queries": ["septic shock management"]}',
+            _lesson(sample_pedagogical_response, SOURCE["url"], "https://inventado.org"),
+        ]
+        result = await self._handle(mode="clinical_case")
+
+        assert result["error"] is None
+        assert result["mode"] == "clinical_case"  # o comando do usuário vence o modo sugerido
+        assert [c.url for c in result["response"].citations] == [SOURCE["url"], ""]
+        body = json.loads(http.requests[0].content)
+        # No caso clínico, o texto do usuário (dados do paciente) não sai para a busca
+        assert [body["query"], *body["queries"]] == ["septic shock management"]
+        system, user = llm_http.prompts[-1]
+        assert "Clinical Case Learning" in system["content"]
+        assert "MAP 65 mmHg" in user["content"]
+
+    async def test_deep_mode_adds_last_year(
+        self, http, llm_http, sample_pedagogical_response
+    ) -> None:
+        http.routes["/search"] = httpx.Response(200, json={"results": [SOURCE]})
+        llm_http.answers = ["{}", _lesson(sample_pedagogical_response)]
+        await self._handle(mode="deep_dive")
+        ranges = [json.loads(r.content).get("time_range") for r in http.requests]
+        assert {json.loads(r.content)["query"] for r in http.requests} == {"choque séptico"}
+        assert sorted(ranges, key=str) == [None, "year"]
+        assert "EXTERNAL SEARCH" in llm_http.prompts[-1][1]["content"]
+
+    @pytest.mark.parametrize(
+        "plan",
+        ['{"topic": "choque cardiogênico"}', '{"topic": "choque cardiogênico", "queries": [" "]}'],
+    )
+    async def test_vignette_stays_out_when_plan_has_no_queries(
+        self, http, llm_http, sample_pedagogical_response, plan
+    ) -> None:
+        http.routes["/search"] = httpx.Response(200, json={"results": [SOURCE]})
+        llm_http.answers = [plan, _lesson(sample_pedagogical_response)]
+        await self._handle(mode="clinical_case")
+        body = json.loads(http.requests[0].content)
+        assert [body["query"], *body["queries"]] == ["choque cardiogênico"]
+
+    async def test_deep_mode_teaches_from_recent_sources_alone(
+        self, http, llm_http, sample_pedagogical_response, monkeypatch
+    ) -> None:
+        from resusbot.tools import med_search
+
+        async def only_recent(queries, *, time_range=None, **_):
+            if time_range is None:
+                raise med_search.MedSearchError("fora do ar")
+            return med_search.MedSearchResponse.model_validate({"results": [SOURCE]})
+
+        monkeypatch.setattr(med_search, "search", only_recent)
+        llm_http.answers = ["{}", _lesson(sample_pedagogical_response)]
+        assert (await self._handle(mode="deep_dive"))["error"] is None
+        prompt = llm_http.prompts[-1][1]["content"]
+        assert "MAP 65 mmHg" in prompt
+        assert "ONLY SOURCES FROM THE LAST 12 MONTHS" in prompt
+
+    async def test_no_sources_means_no_lesson(self, http, llm_http) -> None:
+        http.routes["/search"] = httpx.Response(503)
+        llm_http.answers = ["{}"]
+        result = await self._handle()
+        assert result["error"] == "no_context"
+        assert len(llm_http.prompts) == 1  # a síntese nem foi chamada
+
+    async def test_local_corpus_sustains_lesson_when_gateway_is_down(
+        self, http, llm_http, sample_pedagogical_response, sample_retrieval_result
+    ) -> None:
+        from resusbot.study.workflow import run_study
+
+        http.routes["/search"] = httpx.Response(503)
+        llm_http.answers = ["{}", _lesson(sample_pedagogical_response)]
+        retriever = MagicMock()
+        retriever.retrieve.return_value = sample_retrieval_result
+        await run_study("sepse", retriever=retriever)
+        assert "Rosen" in llm_http.prompts[-1][1]["content"]
+
+    async def test_synthesis_failure_is_an_error_not_a_lesson(self, http, llm_http) -> None:
+        http.routes["/search"] = httpx.Response(200, json={"results": [SOURCE]})
+        llm_http.answers = ["{}", "desculpe, não consegui"]
+        assert (await self._handle())["error"] == "workflow_error"
+
+
+class TestTelegramStudyHandler:
+    async def test_pages_are_sent_and_stored(self, sample_pedagogical_response) -> None:
+        from resusbot.telegram import study_handlers
+
+        update, context, typing = MagicMock(), MagicMock(), MagicMock()
+        typing.edit_text = AsyncMock()
+        update.message.chat.send_action = AsyncMock()
+        update.message.reply_text = AsyncMock(return_value=typing)
+        update.effective_user.id = 7
+        context.args = ["choque", "(séptico)."]
+        context.user_data = {}
+        service = MagicMock()
+        service.handle = AsyncMock(
+            return_value={"response": sample_pedagogical_response, "error": None, "mode": "20_80"}
+        )
+        with patch.object(study_handlers, "get_study_service", return_value=service):
+            await study_handlers.study_handler(update, context)
+
+        assert "\\(séptico\\)\\." in update.message.reply_text.call_args[0][0]
+        assert "Sepsis" in typing.edit_text.call_args[0][0]
+
+    async def test_buttons_of_an_old_lesson_keep_their_own_pages(self) -> None:
+        from resusbot.telegram import study_handlers as sh
+
+        user_data: dict = {}
+        old, new = (
+            MagicMock(message_id=10, **{"chat.id": 1}),
+            MagicMock(message_id=11, **{"chat.id": 1}),
+        )
+        sh._store_pages(user_data, old, ["sepse 1", "sepse 2"])
+        sh._store_pages(user_data, new, ["AVC 1", "AVC 2"])
+
+        update, context = MagicMock(), MagicMock()
+        update.callback_query.answer = AsyncMock()
+        update.callback_query.edit_message_text = edit = AsyncMock()
+        update.callback_query.data = "study_page:1"
+        update.callback_query.message = old
+        context.user_data = user_data
+        await sh.study_page_callback(update, context)
+        assert edit.call_args[0][0] == "sepse 2"
+
+        for i in range(20, 20 + sh._MAX_STORED_LESSONS):
+            sh._store_pages(user_data, MagicMock(message_id=i, **{"chat.id": 1}), ["a", "b"])
+        await sh.study_page_callback(update, context)
+        assert "expirada" in edit.call_args[0][0]
+
+    def test_citation_is_valid_markdown_v2(self, sample_pedagogical_response) -> None:
+        cited = sample_pedagogical_response.model_copy(
+            update={
+                "citations": [
+                    Citation(source="SSC", section="Vasopressores", url="https://a.b/c-d")
+                ]
+            }
+        )
+        page = format_pedagogical_response(cited)[2]
+        assert (
+            "\\[1\\] SSC \\| Vasopressores\n" in page
+        )  # "|" solto faz o Telegram recusar a mensagem
+        assert "https://a\\.b/c\\-d" in page
+        assert "p\\." not in page.split("Fontes")[1].split("https")[0]

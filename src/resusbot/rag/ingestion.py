@@ -26,8 +26,7 @@ except ImportError:
 def _require_docling() -> None:
     if not _DOCLING_AVAILABLE:
         raise RuntimeError(
-            "docling and llama-index-core are required. "
-            "Install with: pip install 'resusbot[rag]'"
+            "docling and llama-index-core are required. Install with: pip install 'resusbot[rag]'"
         )
 
 
@@ -46,8 +45,8 @@ class MedicalCorpusIngester:
     def __init__(self, corpus_dir: str | Path) -> None:
         _require_docling()
         self.corpus_dir = Path(corpus_dir)
-        self._converter: "DocumentConverter | None" = None
-        self._chunker: "HybridChunker | None" = None
+        self._converter: DocumentConverter | None = None
+        self._chunker: HybridChunker | None = None
 
     def _get_converter(self) -> "DocumentConverter":
         if self._converter is None:
@@ -73,7 +72,7 @@ class MedicalCorpusIngester:
             return []
 
         chunks = list(self._get_chunker().chunk(dl_doc=result.document))
-        documents: list["Document"] = []
+        documents: list[Document] = []
 
         for chunk in chunks:
             meta = chunk.meta
@@ -115,7 +114,7 @@ class MedicalCorpusIngester:
             log.warning("no_pdfs_found", corpus_dir=str(self.corpus_dir))
             return []
 
-        all_docs: list["Document"] = []
+        all_docs: list[Document] = []
         for pdf in pdfs:
             all_docs.extend(self.ingest_pdf(pdf))
 

@@ -5,6 +5,10 @@ services:
     ports:
       - "6379:6379"
 
+  med-search:
+    ports:
+      - "8001:8000"
+
   openwa:
     ports:
       - "3000:3000"

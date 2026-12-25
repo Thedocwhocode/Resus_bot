@@ -11,8 +11,9 @@ dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
     "python-telegram-bot>=21.6",
-    "agno>=1.0.0",
+    "agno>=2.6.5,<3",
     "groq>=0.11.0",
+    "openai>=1.0.0",
     "httpx[http2]>=0.27.0",
     "pydantic-settings>=2.5.0",
     "sqlalchemy[asyncio]>=2.0.0",
@@ -70,8 +71,6 @@ exclude = [
     "tests/",
     "src/resusbot/db/migrations/",
     "src/resusbot/dashboard/routes.py",
-    "src/resusbot/workflows/research_workflow.py",
-    "src/resusbot/study/",
     "src/resusbot/rag/",
 ]
 warn_unused_ignores = false

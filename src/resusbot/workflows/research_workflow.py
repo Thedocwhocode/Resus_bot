@@ -1,153 +1,171 @@
 """
-Workflow AGNO completo para pesquisa de artigos científicos.
-5 agentes: Planner → Search → DOIResolver → PDFLink → Formatter
-LLM: Groq (Llama 3.3 70B Versatile)
+Pesquisa de artigos: interpretar → buscar → apresentar.
+
+  1. LLM (uma chamada) traduz a pergunta em consultas de busca, com inglês médico
+  2. Med-Search Gateway encontra, lê e ranqueia as fontes
+  3. A resposta é montada por código a partir dos campos do gateway
+
+Nenhum LLM escreve título, DOI, link ou trecho: o que o usuário lê é o que a fonte devolveu.
 """
 
-from collections.abc import Iterator
+import re
+from dataclasses import dataclass, field
 
 import structlog
-from agno.agent import Agent
-from agno.models.groq import Groq
-from agno.tools.reasoning import ReasoningTools
-from agno.workflow import RunResponse, Workflow
+from pydantic import BaseModel, Field
 
+from resusbot import llm
 from resusbot.config import settings
-from resusbot.tools.crossref import CrossrefTool
-from resusbot.tools.openalex import OpenAlexTool
-from resusbot.tools.orio_search import OrioSearchTool
-from resusbot.tools.unpaywall import UnpaywallTool
+from resusbot.security.sanitize import escape_markdown_v2
+from resusbot.tools import med_search
+from resusbot.tools.doi_lookup import DoiLookupError, lookup_doi, parse_doi
+from resusbot.tools.med_search import (
+    TIER_LABELS,
+    Intent,
+    MedSearchError,
+    MedSearchResult,
+    unique_queries,
+)
 
 log: structlog.stdlib.BoundLogger = structlog.get_logger(__name__)
 
-_MODEL_ID = "llama-3.3-70b-versatile"
+# O Telegram aceita 4096 caracteres; a margem cobre o rodapé e as barras de escape.
+_MAX_ESCAPED_CHARS = 3700
+_EXCERPT_CHARS = 280
+_MAX_LINK_CHARS = 400  # link cortado não abre: acima disto ele é omitido
 
-
-def _groq() -> Groq:
-    return Groq(id=_MODEL_ID, api_key=settings.groq_api_key)
-
-
-planner_agent = Agent(
-    name="PlannerAgent",
-    model=_groq(),
-    tools=[ReasoningTools(add_instructions=True)],
-    role="Analisar a mensagem do usuário e extrair: título do artigo, autores, DOI (se informado) e intenção.",
-    instructions=[
-        "Retorne um JSON com os campos: doi (string ou null), title (string ou null), authors (string ou null), intent (search | download | unknown).",
-        "Se o usuário pediu apenas tema clínico sem artigo específico, marque intent como 'search'.",
-        "Seja objetivo, retorne apenas o JSON.",
-    ],
+UNAVAILABLE = (
+    "O serviço de busca está fora do ar no momento. Tente novamente em alguns minutos. "
+    "Nenhum crédito foi consumido."
 )
-
-search_agent = Agent(
-    name="SearchAgent",
-    model=_groq(),
-    tools=[OrioSearchTool()],
-    role="Usar OrioSearch para descobrir o artigo mais relevante na web.",
-    instructions=[
-        "Busque pelo título completo + autores quando disponível.",
-        "Priorize resultados de PubMed, SciELO, journals oficiais e repositórios confiáveis.",
-        "Retorne os 3 melhores candidatos com título, URL e DOI se visível.",
-    ],
+NOT_FOUND = (
+    "Não encontrei fontes relevantes para essa pesquisa. "
+    "Tente outros termos, o título em inglês ou o DOI do artigo."
 )
+_PARTIAL = "⚠️ Busca com ressalvas: alguma fonte pode não ter respondido a tempo."
 
-doi_agent = Agent(
-    name="DOIResolverAgent",
-    model=_groq(),
-    tools=[CrossrefTool(), OpenAlexTool()],
-    role="Resolver e validar o DOI correto do artigo, enriquecendo com metadados científicos.",
-    instructions=[
-        "Se já existe um DOI, valide com Crossref lookup_doi.",
-        "Se não há DOI, use Crossref search_by_title para encontrar candidatos.",
-        "Após confirmar o DOI, busque metadados enriquecidos no OpenAlex.",
-        "Retorne: doi confirmado, título oficial, autores, journal, ano, citações, se é open access.",
-    ],
-)
-
-pdf_agent = Agent(
-    name="PDFLinkAgent",
-    model=_groq(),
-    tools=[UnpaywallTool()],
-    role="Encontrar o melhor link de download gratuito e legal para o artigo.",
-    instructions=[
-        "Use o DOI confirmado para consultar o Unpaywall.",
-        "Se houver PDF direto, retorne o link.",
-        "Se não houver acesso aberto, informe claramente e forneça o link doi.org.",
-        "Nunca invente links.",
-    ],
-)
-
-formatter_agent = Agent(
-    name="FormatterAgent",
-    model=_groq(),
-    tools=[ReasoningTools()],
-    role="Formatar a resposta final para envio como mensagem no Telegram. Máximo 3500 caracteres.",
-    instructions=[
-        "Seja direto e claro. Use emojis com moderação.",
-        "Estrutura obrigatória:\n"
-        "📄 TÍTULO\n"
-        "👥 Autores\n"
-        "📅 Ano | Journal\n"
-        "🔗 DOI: doi.org/...\n"
-        "📥 PDF: <link ou 'Não disponível gratuitamente'>\n"
-        "📊 Citações: <número>",
-        "Se não achou o artigo, informe que não foi possível localizar e sugira buscar no PubMed.",
-        "Nunca ultrapasse 3500 caracteres.",
-        "Não use caracteres especiais de Markdown como *, _, [ ] no texto corrido.",
-    ],
-)
+_PLANNER = """Você prepara buscas de literatura médica de emergência e terapia intensiva.
+Devolva até 2 consultas curtas para a MESMA pergunta do usuário:
+- a primeira em inglês médico, com os termos que um artigo usaria;
+- a segunda, se ajudar, com sinônimos ou siglas por extenso.
+Preserve títulos, nomes de estudos, autores e anos exatamente como foram escritos.
+Não responda à pergunta e não acrescente população, dose ou desfecho que o usuário não citou.
+intent: "guideline" para diretriz ou protocolo; "trial_appraisal" para ensaio clínico ou título de estudo;
+"physiology" para mecanismo; "general" para o resto."""
 
 
-class ResearchWorkflow(Workflow):
-    """
-    Workflow de pesquisa de artigos científicos para o Resus_bot.
-    Orquestra: OrioSearch → Crossref → OpenAlex → Unpaywall → Formatação.
-    """
+class SearchPlan(BaseModel):
+    queries: list[str] = Field(default_factory=list)
+    intent: Intent = "general"
 
-    planner: Agent = planner_agent
-    searcher: Agent = search_agent
-    doi_resolver: Agent = doi_agent
-    pdf_finder: Agent = pdf_agent
-    formatter: Agent = formatter_agent
 
-    def run(self, user_message: str) -> Iterator[RunResponse]:  # type: ignore[override]
-        log.info("workflow_start", message_length=len(user_message))
+@dataclass
+class ResearchResult:
+    text: str
+    articles: list[MedSearchResult] = field(default_factory=list)
+    partial: bool = False  # incompleto ou vazio: vale por pouco tempo no cache
+    failed: bool = False  # a busca não aconteceu: nunca vai para o cache
 
-        # Step 1: Planejar
-        yield RunResponse(content="🔍 Analisando sua pesquisa...")
-        plan = self.planner.run(user_message)
-        plan_text = plan.content or ""
 
-        has_doi = "doi" in plan_text.lower() and "null" not in plan_text.lower()
+async def run_research(query: str) -> ResearchResult:
+    if doi := parse_doi(query):
+        return await _research_doi(doi)
 
-        # Step 2: Busca web (se não tiver DOI direto)
-        if not has_doi:
-            yield RunResponse(content="🌐 Buscando artigo na web...")
-            search_result = self.searcher.run(f"Encontre o artigo científico: {user_message}")
-            search_context = search_result.content or ""
-        else:
-            search_context = ""
-
-        # Step 3: Resolver DOI e metadados
-        yield RunResponse(content="📋 Buscando metadados científicos...")
-        doi_context = f"Pergunta original: {user_message}\n"
-        if search_context:
-            doi_context += f"Resultados da busca web:\n{search_context}\n"
-        doi_context += f"Plano extraído:\n{plan_text}"
-        doi_result = self.doi_resolver.run(doi_context)
-
-        # Step 4: Buscar PDF
-        yield RunResponse(content="📥 Verificando disponibilidade de PDF...")
-        pdf_result = self.pdf_finder.run(f"Metadados do artigo:\n{doi_result.content or ''}")
-
-        # Step 5: Formatar
-        yield RunResponse(content="✍️ Formatando resposta...")
-        final_context = (
-            f"Pergunta do usuário: {user_message}\n\n"
-            f"Metadados encontrados:\n{doi_result.content or ''}\n\n"
-            f"Link de PDF:\n{pdf_result.content or ''}"
+    plan = await _plan(query)
+    try:
+        # A pergunta original vem sempre primeiro: o LLM acrescenta formulações, nunca a substitui.
+        found = await med_search.search(
+            unique_queries(query, *plan.queries),
+            intent=plan.intent,
+            max_results=settings.med_search_max_results,
+            chunks_per_source=1,
+            max_tokens=3000,
         )
-        final = self.formatter.run(final_context)
-        content = final.content or "Não foi possível encontrar o artigo solicitado."
-        log.info("workflow_done", response_length=len(content))
-        yield RunResponse(content=content)
+    except MedSearchError:
+        return ResearchResult(UNAVAILABLE, failed=True)
+
+    if not found.results:
+        return ResearchResult(NOT_FOUND, partial=True)  # lista vazia costuma ser falha passageira
+    text, shown = _render(found.results, partial=bool(found.warnings))
+    return ResearchResult(text, articles=shown, partial=bool(found.warnings))
+
+
+async def _plan(query: str) -> SearchPlan:
+    try:
+        return await llm.ask(llm.fast_model(), _PLANNER, query, SearchPlan, "SearchPlanner")
+    except llm.LLMError:
+        return SearchPlan()  # sem LLM, o glossário do gateway ainda traduz a pergunta
+
+
+async def _research_doi(doi: str) -> ResearchResult:
+    try:
+        found = await lookup_doi(doi)
+    except DoiLookupError:
+        return ResearchResult(UNAVAILABLE, failed=True)
+    if found is None:
+        text = f"O DOI {doi} não existe no Crossref. Confira se foi copiado inteiro."
+        return ResearchResult(text, partial=True)  # DOI recém-publicado pode demorar a aparecer
+    article, complete = found
+    text, shown = _render([article], partial=not complete)
+    return ResearchResult(text, articles=shown, partial=not complete)
+
+
+# ── Apresentação ─────────────────────────────────────────────────────────────
+
+
+def _render(results: list[MedSearchResult], *, partial: bool) -> tuple[str, list[MedSearchResult]]:
+    """Texto da resposta e as fontes que couberam nela: só o que foi mostrado conta para cobrança."""
+    text = _PARTIAL if partial else ""
+    shown: list[MedSearchResult] = []
+    for item in results:
+        if len(item.oa_pdf_url or "") > _MAX_LINK_CHARS:
+            item = item.model_copy(update={"oa_pdf_url": None})  # não aparece, então não é cobrado
+        candidate = "\n\n".join(filter(None, [text, _render_item(len(shown) + 1, item)]))
+        if shown and len(escape_markdown_v2(candidate)) > _MAX_ESCAPED_CHARS:
+            break
+        text = candidate
+        shown.append(item)
+    return text, shown
+
+
+def _render_item(number: int, item: MedSearchResult) -> str:
+    link = f"https://doi.org/{item.doi}" if item.doi else item.url
+    evidence = [
+        TIER_LABELS.get(item.evidence_tier or ""),
+        (item.study_type or "").replace("_", " "),
+    ]
+    origin = [str(item.year) if item.year else None, item.journal]
+    lines = [f"[{number}] 📄 {_clip(item.title, 250)}"]
+    if item.is_retracted:
+        lines.append("🚫 ARTIGO RETRATADO: não use como evidência")
+    if item.is_preprint:
+        lines.append("⚠️ Preprint, ainda sem revisão por pares")
+    if any(evidence):
+        lines.append("🏅 " + " | ".join(filter(None, evidence)))
+    if item.authors:
+        lines.append(f"👥 {_clip(item.authors, 160)}")
+    if any(origin):
+        lines.append("📅 " + _clip(" | ".join(filter(None, origin)), 120))
+    if len(link) <= _MAX_LINK_CHARS:
+        lines.append(f"🔗 {link}")
+    if item.oa_pdf_url:
+        lines.append(f"📥 PDF: {item.oa_pdf_url}")
+    if item.citation_count is not None:
+        lines.append(f"📊 Citações: {item.citation_count}")
+    if excerpt := _excerpt(item.content):
+        lines.append(f"💬 {excerpt}")
+    return "\n".join(lines)
+
+
+def _excerpt(content: str) -> str:
+    """Começo do melhor trecho, sem a marcação da página de origem."""
+    plain = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", content)  # links e imagens viram o texto
+    plain = re.sub(r"(?m)^\s*(?:#+|[-*>])\s+|[*`\\]", "", plain)
+    return _clip(plain, _EXCERPT_CHARS)
+
+
+def _clip(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0].rstrip(",;:.") + "…"

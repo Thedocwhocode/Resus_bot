@@ -73,3 +73,79 @@ async def client():
     test_app.include_router(router)
     async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as c:
         yield c
+
+
+@pytest_asyncio.fixture
+async def http(monkeypatch):
+    """
+    Rede simulada para as buscas: `http.routes["trecho da url"] = resposta | exceção`.
+    O que não estiver em `routes` responde 404. Os pedidos ficam em `http.requests`.
+    """
+    from types import SimpleNamespace
+
+    import httpx
+
+    import resusbot.tools.base as base
+
+    state = SimpleNamespace(routes={}, requests=[])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state.requests.append(request)
+        for fragment, answer in state.routes.items():
+            if fragment in str(request.url):
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(base, "_client", client)
+    yield state
+    await client.aclose()
+
+
+@pytest_asyncio.fixture
+async def llm_http(monkeypatch):
+    """
+    Agno de verdade com o provedor simulado: `llm_http.answers` é a fila de respostas do modelo.
+    Fila vazia responde 401, como uma chave inválida.
+    """
+    import json
+    from types import SimpleNamespace
+
+    import httpx
+
+    from resusbot import llm
+
+    state = SimpleNamespace(answers=[], prompts=[])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state.prompts.append(json.loads(request.content)["messages"])
+        if not state.answers:
+            return httpx.Response(401, json={"error": {"message": "invalid key"}})
+        message = {"role": "assistant", "content": state.answers.pop(0)}
+        return httpx.Response(
+            200,
+            json={
+                "id": "x",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "fake",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(llm.settings, "deepseek_api_key", "fake")
+    for name in ("fast_model", "synthesis_model"):
+        build = getattr(llm, name)
+
+        def with_fake_network(build=build):
+            model = build()
+            model.http_client = client
+            return model
+
+        monkeypatch.setattr(llm, name, with_fake_network)
+    yield state
+    await client.aclose()

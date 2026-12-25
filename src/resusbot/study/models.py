@@ -1,21 +1,26 @@
 """Pydantic schemas for the pedagogical response of the Study Pipeline."""
 
-from enum import Enum
+from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
 
-class StudyMode(str, Enum):
+class StudyMode(StrEnum):
     STUDY_20_80 = "20_80"
     DEEP_DIVE = "deep_dive"
     CLINICAL_CASE = "clinical_case"
 
 
 class Citation(BaseModel):
-    source: str = Field(description="Book or article name")
-    section: str = Field(description="Chapter or section title")
-    page: str = Field(description="Page number or range (e.g. '342-345')")
-    snippet: str = Field(description="Relevant excerpt, max 150 chars")
+    source: str = Field(description="Book, guideline or article name")
+    section: str = Field(
+        default="", description="Chapter or section title, if the context gives one"
+    )
+    page: str = Field(
+        default="", description="Page number or range (e.g. '342-345'); empty if not in the context"
+    )
+    url: str = Field(default="", description="Source URL, copied exactly from the context")
+    snippet: str = Field(default="", description="Relevant excerpt, max 150 chars")
 
 
 class ClinicalFramework(BaseModel):
@@ -25,6 +30,14 @@ class ClinicalFramework(BaseModel):
     decision_points: list[str] = Field(
         description="Critical branch decisions with consequence of each path"
     )
+
+
+class StudyPlan(BaseModel):
+    """How to search for what the student asked."""
+
+    mode: StudyMode = StudyMode.STUDY_20_80
+    topic: str = Field(default="", description="Medical topic, concise, in the student's language")
+    queries: list[str] = Field(default_factory=list, description="Up to 2 search queries")
 
 
 class PedagogicalResponse(BaseModel):
@@ -61,7 +74,7 @@ class PedagogicalResponse(BaseModel):
         description="Board-style key points — what you must not forget"
     )
     citations: list[Citation] = Field(
-        description="Source references with specific section and page"
+        description="Source references, with URL or section and page as given in the context"
     )
     external_update_notes: list[str] = Field(
         default_factory=list,

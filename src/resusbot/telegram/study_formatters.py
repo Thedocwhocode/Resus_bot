@@ -52,10 +52,7 @@ def format_pedagogical_response(resp: PedagogicalResponse) -> list[str]:
     mode_label = _MODE_LABEL.get(resp.mode_used, resp.mode_used.value)
 
     # ── Page 1: Hook + 20/80 + Feynman ───────────────────────────────────────
-    p1 = (
-        f"{mode_emoji} *{_e(resp.topic)}* \\| {_e(mode_label)}\n"
-        f"_{_e(resp.why_it_matters)}_\n\n"
-    )
+    p1 = f"{mode_emoji} *{_e(resp.topic)}* \\| {_e(mode_label)}\n_{_e(resp.why_it_matters)}_\n\n"
     p1 += _section(
         "Foco 20/80 — o que mais importa",
         _bullet_list(resp.study_focus_20_80, "⚡"),
@@ -77,9 +74,7 @@ def format_pedagogical_response(resp: PedagogicalResponse) -> list[str]:
             "🔀",
         )
     if resp.first_hour_actions:
-        numbered = "\n".join(
-            f"{i}\\. {_e(a)}" for i, a in enumerate(resp.first_hour_actions, 1)
-        )
+        numbered = "\n".join(f"{i}\\. {_e(a)}" for i, a in enumerate(resp.first_hour_actions, 1))
         p2 += _section("Primeira Hora — ações críticas", numbered, "⏱️")
     if resp.common_errors:
         p2 += _section("Erros Comuns e Red Flags", _bullet_list(resp.common_errors, "❌"), "⚠️")
@@ -88,9 +83,7 @@ def format_pedagogical_response(resp: PedagogicalResponse) -> list[str]:
     # ── Page 3: Socratic + Takeaways + Citations ──────────────────────────────
     p3 = f"{mode_emoji} *{_e(resp.topic)}* — Estudo Ativo\n\n"
     if resp.socratic_questions:
-        questions = "\n".join(
-            f"{i}\\. {_e(q)}" for i, q in enumerate(resp.socratic_questions, 1)
-        )
+        questions = "\n".join(f"{i}\\. {_e(q)}" for i, q in enumerate(resp.socratic_questions, 1))
         p3 += _section("Perguntas Socráticas", questions, "❓")
     if resp.high_yield_takeaways:
         p3 += _section(
@@ -101,7 +94,10 @@ def format_pedagogical_response(resp: PedagogicalResponse) -> list[str]:
     if resp.citations:
         cit_lines = []
         for i, c in enumerate(resp.citations[:5], 1):
-            line = f"\\[{i}\\] {_e(c.source)} | {_e(c.section)} | p\\.{_e(c.page)}"
+            place = " | ".join(filter(None, [c.source, c.section, c.page and f"p.{c.page}"]))
+            line = _e(f"[{i}] {place}")
+            if c.url:
+                line += f"\n    🔗 {_e(c.url)}"
             if c.snippet:
                 line += f"\n    _{_e(c.snippet[:100])}_"
             cit_lines.append(line)

@@ -14,7 +14,9 @@ import structlog
 log: structlog.stdlib.BoundLogger = structlog.get_logger(__name__)
 
 try:
-    from llama_index.core import VectorStoreIndex
+    from llama_index.core import (
+        VectorStoreIndex,  # noqa: TC002 - o import testa se a dependência existe
+    )
     from llama_index.core.query_engine import CitationQueryEngine
 
     _DEPS_AVAILABLE = True
@@ -44,7 +46,7 @@ class RetrievalResult:
         for i, node in enumerate(self.source_nodes, 1):
             lines.append(
                 f"[{i}] {node.source} | {node.section} | p.{node.page} | "
-                f"score={node.score:.2f}\n    \"{node.snippet}\""
+                f'score={node.score:.2f}\n    "{node.snippet}"'
             )
         return "\n".join(lines)
 
@@ -65,7 +67,7 @@ class MedicalRAGRetriever:
 
     def __init__(
         self,
-        index: "VectorStoreIndex",
+        index: VectorStoreIndex,
         similarity_top_k: int = 6,
         citation_chunk_size: int = 512,
     ) -> None:
