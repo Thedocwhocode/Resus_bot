@@ -80,11 +80,21 @@ class StudyService:
                 "mode": "unknown",
             }
 
-        from resusbot.study.workflow import NoContextError, run_study
+        from resusbot.study.workflow import NoContextError, UnidentifiedCaseError, run_study
 
         log.info("study_request", telegram_id=telegram_id, query_len=len(query))
         try:
             lesson = await run_study(query, mode_override, await self._get_retriever())
+        except UnidentifiedCaseError:
+            return {
+                "response": (
+                    "Não consegui identificar o tema do caso e, para proteger o paciente, não envio o "
+                    "texto dele à busca. Tente de novo em alguns minutos ou use /study com o tema, "
+                    "por exemplo: /study choque séptico."
+                ),
+                "error": "unidentified_case",
+                "mode": mode_override or "unknown",
+            }
         except NoContextError:
             return {
                 "response": (
